@@ -2383,8 +2383,8 @@ function ratingsFor(id, scrapedPlayers) {
 // The best rating the source shows is the highest in the player's history since mid-2023 (unrankedFromProfile), which
 // only the profile has; the bulk lookup's maxRating restarts after a pause (it matched the source for 25 of 106 players).
 // It is shown on a match page whose ladder is Unranked, so the players of such a page are read on their profiles in a
-// second, lower queue (unrankedBestWanted: only when no left-out player waits, and leaving UNRANKED_BEST_RESERVE requests
-// of each window), and each best (unrankedBest) is kept UNRANKED_BEST_KEEP_MS, raised by every newer rating.
+// second queue (unrankedBestWanted: after left-out players in a lobby, before Spectate's; behind those, it waited for
+// good), and each best (unrankedBest) is kept UNRANKED_BEST_KEEP_MS, raised by every newer rating.
 // The source's API allows 16 requests per window of about 10 s per address (X-RateLimit-Limit, -Remaining, and -Reset in
 // seconds; HTTP 429 with Retry-After past it): 400 ms apart, the profiles alone were refused. Both lookups follow those
 // headers (companionLimit); the profiles leave COMPANION_RESERVE requests of each window to the bulk lookup, which serves
@@ -2399,7 +2399,6 @@ const UNRANKED_REFRESH_MS = 10 * 60 * 1000;
 const UNRANKED_GAP_MS = 500;
 const UNRANKED_PROFILE_GAP_MS = 400;
 const UNRANKED_PROFILE_KEEP_MS = 24 * 60 * 60 * 1000;
-const UNRANKED_BEST_RESERVE = 8;
 const UNRANKED_BEST_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const UNRANKED_BEST_RETRY_MS = 10 * 60 * 1000;
 const unrankedBest = new Map(); // profile id -> { best (null: no rating since the cut-off), at }
@@ -2532,9 +2531,11 @@ async function fetchUnrankedProfiles() {
     let failures = 0, failedSinceLog = 0, loggedAt = 0;
     try {
         while (unrankedProfileWanted.size || unrankedBestWanted.size) {
-            if (!unrankedProfileWanted.size) {
-                // Only bests wait: the lower queue, leaving more of the window
-                const wait = companionWaitMs(UNRANKED_BEST_RESERVE);
+            // Order: left-out players in a lobby (the lobby list shows Unranked by default), then bests (for a match page
+            // someone has open), then the other left-out players (Spectate's, whose queue new games keep filling)
+            const lobbyWaiting = [...unrankedProfileWanted].some(w => Date.now() - (playerSeen.get(w)?.last ?? -Infinity) < STAY_GAP_MS);
+            if (unrankedBestWanted.size && !lobbyWaiting) {
+                const wait = companionWaitMs(COMPANION_RESERVE);
                 if (wait > 0) { await sleep(wait); continue; }
                 const id = unrankedBestWanted.values().next().value;
                 const meta = {};
