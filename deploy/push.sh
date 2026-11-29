@@ -16,7 +16,7 @@ SSH_OPTS=(-i "$KEY" -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o Connec
 # deploy/setup.sh copies the same list on a fresh server: keep the two in sync.
 FILES=(
   package.json package-lock.json ecosystem.config.js server.js scraper.js map-history.js map-pages.js
-  index.html app.js styles.css overlay.html overlay.js overlay.css civ-info.json fonts
+  index.html app.js styles.css overlay.html overlay.js overlay.css civ-info.json fonts table-sort.js
   replay.html replay.js replay.css replay-parse.js replay-worker.js replay-data.json
   favicon.png favicon-32.png apple-touch-icon.png icon-192.png icon-512.png og-image.png
   site.webmanifest robots.txt 7e7c007e5148f7d5a2953120e8410d70.txt pv-mods.json mod-thumbs
@@ -59,7 +59,7 @@ INSTALL='
   tar -xzf /root/aoe2lobby-release.tar.gz -C /root/aoe2lobby
   cd /root/aoe2lobby
   { test -f server.js && test -f package.json; } || { echo "Release is incomplete" >&2; exit 3; }
-  { node --check server.js && node --check scraper.js && node --check map-history.js && node --check app.js && node --check overlay.js && node --check replay.js && node --check replay-parse.js && node --check replay-worker.js; } || exit 3
+  { node --check server.js && node --check scraper.js && node --check map-history.js && node --check app.js && node --check overlay.js && node --check replay.js && node --check replay-parse.js && node --check replay-worker.js && node --check table-sort.js; } || exit 3
   # caddy validate opens the access log as root: create it as caddy first, or Caddy could not write it
   [ -e /var/log/caddy/access.log ] || install -o caddy -g caddy -m 600 /dev/null /var/log/caddy/access.log
   caddy validate --adapter caddyfile --config /root/aoe2lobby/deploy/Caddyfile || exit 3
