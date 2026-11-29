@@ -104,8 +104,13 @@ function httpsGet(url, headers) {
             // buffered end can still arrive after destroy(), so an oversized body is rejected here too.
             res.on('end', () => {
                 clearTimeout(deadline);
-                if (size > MAX_UPSTREAM_BODY) reject(new Error('upstream body too large'));
-                else resolve(Buffer.concat(chunks).toString('utf8'));
+                if (size > MAX_UPSTREAM_BODY) return reject(new Error('upstream body too large'));
+                let body = Buffer.concat(chunks);
+                // Only a caller that asks for gzip (Accept-Encoding) gets it
+                if (res.headers['content-encoding'] === 'gzip') {
+                    try { body = zlib.gunzipSync(body, { maxOutputLength: MAX_UPSTREAM_BODY }); } catch (e) { return reject(e); }
+                }
+                resolve(body.toString('utf8'));
             });
             res.on('error', err => { clearTimeout(deadline); reject(err); });
         });
@@ -886,7 +891,7 @@ function withEveryLadder(p, game, now, needRelic, needUnranked) {
     if (cached) cached.lastSeen = now; else if (!pendingProfileIds.has(p.id)) needRelic.add(p.id);
     if (cached && now - cached.fetchedAt > PROFILE_REFRESH_MS && !pendingProfileIds.has(p.id)) needRelic.add(p.id);
     if (unranked) unranked.lastSeen = now;
-    if ((!unranked || now - unranked.fetchedAt > SPECTATE_UNRANKED_REFRESH_MS) && !unrankedWanted.has(p.id) &&
+    if ((!unranked || now - unranked.fetchedAt > SPECTATE_UNRANKED_REFRESH_MS) && unrankedIdle(p.id) &&
         !(now - (unrankedFailedAt.get(p.id) ?? -Infinity) < PROFILE_RETRY_MS)) needUnranked.add(p.id);
     const ratings = { ...(p.ratings || {}) }, stats = { ...(p.stats || {}) };
     const add = (ladder, s) => {
@@ -1973,19 +1978,97 @@ function ratingsFor(id, scrapedPlayers) {
 // players checked), and answers for up to UNRANKED_BATCH players in one request, in about 0.1 s; players with no Unranked
 // games are left out of its answer. Each player in a lobby is asked for once, then every UNRANKED_REFRESH_MS while they
 // stay; one request at a time, at least UNRANKED_GAP_MS apart.
+// That lookup leaves out players with no recent Unranked games (the source marks their record inactive), although it
+// still has the record: on 29 Nov 2026 a lobby showed "No games on this ladder" for Jorge Martell94, whose Unranked
+// rating, last played in September, is 1052 after 349 games on the source's profile page, the numbers the other lobby
+// site showed. About half the players the lookup leaves out have such a record. So each player it leaves out is looked up
+// once more on their own profile (gzipped, about 3.5 KB), one at a time, at least UNRANKED_PROFILE_GAP_MS apart, players
+// in a lobby before those in games. An inactive record can't change until the player plays Unranked again, and then the
+// lookup has them, so the profile's answer (a record or none) is kept for UNRANKED_PROFILE_KEEP_MS.
 const COMPANION_API = 'https://data.aoe2companion.com/api';
 const COMPANION_HEADERS = { 'User-Agent': 'aoe2lobby.online (+https://aoe2lobby.online)' };
+const COMPANION_GZIP_HEADERS = { ...COMPANION_HEADERS, 'Accept-Encoding': 'gzip' };
 const UNRANKED_BATCH = 50;
 const UNRANKED_REFRESH_MS = 10 * 60 * 1000;
 const UNRANKED_GAP_MS = 500;
-const unrankedCache = new Map(); // profile id -> { stats (rating, games, wins, winp, highest, streak) or null, fetchedAt, lastSeen }
+const UNRANKED_PROFILE_GAP_MS = 400;
+const UNRANKED_PROFILE_KEEP_MS = 24 * 60 * 60 * 1000;
+// profile id -> { stats (rating, games, wins, winp, highest, streak) or null, fetchedAt, lastSeen, and profileAt when
+// the answer came from the player's profile }
+const unrankedCache = new Map();
 const unrankedFailedAt = new Map(); // profile id -> when a request for it failed: not asked again for PROFILE_RETRY_MS
 const unrankedWanted = new Set(); // queued or in flight
-let unrankedRunning = false;
+const unrankedProfileWanted = new Set(); // left out of the lookup: their profile is queued or in flight
+let unrankedRunning = false, unrankedProfileRunning = false;
 
 function askUnranked(ids) {
     for (const id of ids) unrankedWanted.add(id);
     if (!unrankedRunning && unrankedWanted.size) fetchUnranked().catch(e => console.error('Unranked ratings:', e));
+}
+
+// Neither queued nor in flight in either lookup
+function unrankedIdle(id) {
+    return !unrankedWanted.has(id) && !unrankedProfileWanted.has(id);
+}
+
+function unrankedStats(p) {
+    const games = num(p.games, 0), wins = num(p.wins, 0);
+    return { rating: num(p.rating), games, wins, winp: games > 0 ? Math.round(wins / games * 100) : 0, highest: num(p.maxRating), streak: num(p.streak) };
+}
+
+function askUnrankedProfiles(ids) {
+    for (const id of ids) unrankedProfileWanted.add(id);
+    if (!unrankedProfileRunning && unrankedProfileWanted.size) fetchUnrankedProfiles().catch(e => console.error('Unranked profiles:', e));
+}
+
+async function fetchUnrankedProfiles() {
+    unrankedProfileRunning = true;
+    let failures = 0, failedSinceLog = 0, loggedAt = 0;
+    try {
+        while (unrankedProfileWanted.size) {
+            // A player in a lobby first: the lobby list shows Unranked by default
+            const now = Date.now();
+            let id = null;
+            for (const w of unrankedProfileWanted) if (now - (playerSeen.get(w)?.last ?? -Infinity) < STAY_GAP_MS) { id = w; break; }
+            if (id === null) id = unrankedProfileWanted.values().next().value;
+            const prev = unrankedCache.get(id);
+            try {
+                let record = null;
+                try {
+                    const p = JSON.parse(await httpsGet(`${COMPANION_API}/profiles/${id}`, COMPANION_GZIP_HEADERS));
+                    const u = p && Array.isArray(p.leaderboards) ? p.leaderboards.find(l => l && l.leaderboardId === 'unranked') : null;
+                    if (u && Number.isFinite(num(u.rating))) record = unrankedStats(u);
+                } catch (e) {
+                    if (e.message !== 'HTTP 404') throw e; // no such profile: no record
+                }
+                const at = Date.now();
+                unrankedFailedAt.delete(id);
+                unrankedCache.set(id, { stats: record, fetchedAt: at, profileAt: at, lastSeen: prev?.lastSeen ?? at });
+                failures = 0;
+                rebuildSoon(); // the spinner this answer ends
+                spectateDirty = true;
+            } catch (e) {
+                // Keep what was known, without asking again until the next refresh; the next time the lookup leaves the
+                // player out, the profile is asked again
+                const at = Date.now();
+                unrankedFailedAt.set(id, at);
+                unrankedCache.set(id, { stats: prev?.stats ?? null, fetchedAt: at, lastSeen: prev?.lastSeen ?? at });
+                failures++;
+                failedSinceLog++;
+                if (at - loggedAt > 60000) {
+                    console.error(`Unranked profiles (aoe2companion): ${e.message} (${failedSinceLog} failed since the last report)`);
+                    loggedAt = at;
+                    failedSinceLog = 0;
+                }
+            }
+            unrankedProfileWanted.delete(id);
+            // After failures, wait longer: 1 s doubling to a minute
+            const gap = failures ? Math.min(60000, 1000 * 2 ** (failures - 1)) : UNRANKED_PROFILE_GAP_MS;
+            if (unrankedProfileWanted.size) await new Promise(resolve => setTimeout(resolve, gap));
+        }
+    } finally {
+        unrankedProfileRunning = false;
+    }
 }
 
 async function fetchUnranked() {
@@ -2000,15 +2083,18 @@ async function fetchUnranked() {
                 const found = new Map();
                 for (const p of data.players) {
                     const id = p && typeof p === 'object' ? profileIdOf(p.profileId) : 0;
-                    if (!asked.has(id)) continue;
-                    const games = num(p.games, 0), wins = num(p.wins, 0);
-                    found.set(id, { rating: num(p.rating), games, wins, winp: games > 0 ? Math.round(wins / games * 100) : 0, highest: num(p.maxRating), streak: num(p.streak) });
+                    if (asked.has(id)) found.set(id, unrankedStats(p));
                 }
-                const now = Date.now();
+                const now = Date.now(), leftOut = [];
                 for (const id of chunk) {
                     unrankedFailedAt.delete(id);
-                    unrankedCache.set(id, { stats: found.get(id) || null, fetchedAt: now, lastSeen: unrankedCache.get(id)?.lastSeen ?? now });
+                    const prev = unrankedCache.get(id), lastSeen = prev?.lastSeen ?? now;
+                    if (found.has(id)) unrankedCache.set(id, { stats: found.get(id), fetchedAt: now, lastSeen });
+                    // Left out: their profile's answer holds for a day, else ask it (until it answers, what was known stays)
+                    else if (prev && now - (prev.profileAt ?? -Infinity) < UNRANKED_PROFILE_KEEP_MS) unrankedCache.set(id, { ...prev, fetchedAt: now });
+                    else leftOut.push(id);
                 }
+                if (leftOut.length) askUnrankedProfiles(leftOut);
                 rebuildSoon(); // the spinners these answers end
                 spectateDirty = true; // and the Spectate players' Unranked ratings
             } catch (e) {
@@ -2062,7 +2148,7 @@ function markPendingStats(lobbies, now, scrapedPlayers, requested) {
             p.statsPending = relicDue || unrankedDue;
             // Also refresh old profiles: those of players only aoe2lobby.com lists get no other refresh
             if ((!cached || now - cached.fetchedAt > PROFILE_REFRESH_MS) && !requested.has(p.id)) askRelic.push(p.id);
-            if ((!unranked || now - unranked.fetchedAt > UNRANKED_REFRESH_MS) && !unrankedWanted.has(p.id) &&
+            if ((!unranked || now - unranked.fetchedAt > UNRANKED_REFRESH_MS) && unrankedIdle(p.id) &&
                 !(now - (unrankedFailedAt.get(p.id) ?? -Infinity) < PROFILE_RETRY_MS)) askCompanion.push(p.id);
         }
     }
