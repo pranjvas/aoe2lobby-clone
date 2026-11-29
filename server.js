@@ -412,6 +412,22 @@ const CIV_LABEL_FIXES = Object.assign(Object.create(null), { Aztec: 'Aztecs', Ol
 // Those two then share a name with a DE civ, whose details (civ-info.json) don't apply: players get civRor: true
 const ROR_SHARED_LABELS = new Set(['OldPersians', 'OldRomans']);
 
+// Return of Rome lobbies: Relic's option 99 is the lobby's content (1 Return of Rome, 2 AoE2, 3 Battle for Greece, as the
+// source's schema labels its selected_content; 69 of 70 lobbies had 2 on 29 Nov 2026, the other one Battle for Greece).
+// Their slots number civs 0-16 in Return of Rome's own order, the source's civs 50-66 (its civ = 50 + code). The learned
+// code table holds the AoE2 meaning of those codes, with these as small minorities (16: Mayans 147 times, LacViet 5; 10:
+// Turks 385, Yamato 2), so these lobbies are decoded with this table instead, and their civs flagged civRor (Macedonians
+// and two more share a name with an AoE2 civ whose details don't apply). Relic's civ list (raceID) has no Return of Rome
+// civs, so a launched game keeps its players' lobby picks, then takes the matchmaking socket's civs when it lists it.
+const ROR_CIVS = ['Egyptians', 'Greeks', 'Babylonians', 'Assyrians', 'Minoans', 'Hittites', 'Phoenicians', 'Sumerians', 'OldPersians',
+    'Shang', 'Yamato', 'Choson', 'OldRomans', 'Carthaginians', 'Palmyrans', 'Macedonians', 'LacViet'];
+function isRorLobby(opts) {
+    return !!opts && opts['99'] === '1';
+}
+function rorCivLabel(code) {
+    return /^\d{1,2}$/.test(code || '') ? ROR_CIVS[Number(code)] : undefined;
+}
+
 // A civ label from the lobby labels scraper.js wrote, as the site shows it
 function civLabel(label) {
     return (label && CIV_LABEL_FIXES[label]) || label;
@@ -503,11 +519,16 @@ function writeJsonAtomic(file, obj, { compact = false } = {}) {
 function gameFromLaunch(lobby, m, now) {
     const opts = m.relicOptions || {};
     const civsHidden = false;
+    // Return of Rome: Relic's raceID can't name its civs; a human's lobby pick stands until the matchmaking socket lists
+    // the game (noteCompanionLobby), a random pick and the AIs' civs stay unknown until then
+    const ror = isRorLobby(opts);
+    const rorPick = c => (typeof c === 'string' && c && !/random|hidden/i.test(c) ? c : null);
     const lobbyPlayers = new Map(lobby.players.map(p => [p.id, p]));
     const players = m.launch.map(s => {
         const team = displayTeam(s.teamCode);
-        const civ = relicRaceName(s.raceId);
-        if (s.kind === 'ai') return { id: 0, name: 'AI', kind: 'ai', team, color: s.color, civ, rating: null, ratings: {} };
+        const civ = ror ? (s.kind === 'human' ? rorPick(lobbyPlayers.get(s.id)?.civ) : null) : relicRaceName(s.raceId);
+        const rorFlag = ror && civ ? { civRor: true } : {};
+        if (s.kind === 'ai') return { id: 0, name: 'AI', kind: 'ai', team, color: s.color, civ, ...rorFlag, rating: null, ratings: {} };
         const lp = lobbyPlayers.get(s.id), cached = profileCache.get(s.id);
         const ratings = {}, stats = {};
         for (const [ladder, st] of Object.entries(lp?.allStats || lobbyPlayerStats(s.id, null) || {})) {
@@ -517,7 +538,7 @@ function gameFromLaunch(lobby, m, now) {
         }
         const player = {
             id: s.id, name: lp?.name || (cached && cached.alias !== 'Unknown' ? cached.alias : `Player ${s.id}`), kind: 'human',
-            team, color: s.color, civ, country: cached?.country || null, rating: null, ratings, stats
+            team, color: s.color, civ, ...rorFlag, country: cached?.country || null, rating: null, ratings, stats
         };
         const steamProfile = lp?.steamProfile || cached?.steamProfile;
         if (steamProfile) player.steamProfile = steamProfile;
@@ -528,6 +549,7 @@ function gameFromLaunch(lobby, m, now) {
     const delayS = num(m.observerdelay, 0);
     return {
         id: lobby.id,
+        ...(ror ? { ror: true } : {}),
         title: lobby.title || 'Age of Empires II Game',
         isRanked: false,
         isQuickPlay: false,
@@ -958,6 +980,8 @@ function companionLobbiesTrusted(now) {
 // colours 1-8, civs by name; closed slots skipped.
 function gameFromCompanionLobby(data, lobby, m, now) {
     const id = num(data.matchId);
+    // Return of Rome: from the lobby's options when known, else as the socket names the game's civilisation set
+    const ror = m ? isRorLobby(m.relicOptions) : /ror|rome/i.test(`${data.civilizationSet || ''} ${data.gameVariant || ''}`);
     const lobbyPlayers = new Map((lobby?.players || []).map(p => [p.id, p]));
     const players = [];
     for (const p of data.players) {
@@ -966,8 +990,9 @@ function gameFromCompanionLobby(data, lobby, m, now) {
         const color = Number.isInteger(p.color) && p.color >= 1 && p.color <= 8 ? p.color : null;
         const civName = a2cText(p.civName);
         const civ = civName ? (A2C_CIV_FIXES[civName] || civName) : null;
+        const rorFlag = ror && civ ? { civRor: true } : {};
         if (p.status === 'ai' || !isProfileId(p.profileId)) {
-            players.push({ id: 0, name: 'AI', kind: 'ai', team, color, civ, rating: null, ratings: {} });
+            players.push({ id: 0, name: 'AI', kind: 'ai', team, color, civ, ...rorFlag, rating: null, ratings: {} });
             continue;
         }
         const lp = lobbyPlayers.get(p.profileId), cached = profileCache.get(p.profileId);
@@ -979,7 +1004,7 @@ function gameFromCompanionLobby(data, lobby, m, now) {
         }
         const player = {
             id: p.profileId, name: lp?.name || relicAlias(cached) || str(p.name) || `Player ${p.profileId}`, kind: 'human',
-            team, color, civ, country: cached?.country || countryCode(p.country), rating: null, ratings, stats
+            team, color, civ, ...rorFlag, country: cached?.country || countryCode(p.country), rating: null, ratings, stats
         };
         const steamProfile = lp?.steamProfile || cached?.steamProfile;
         if (steamProfile) player.steamProfile = steamProfile;
@@ -993,6 +1018,7 @@ function gameFromCompanionLobby(data, lobby, m, now) {
     for (const p of players) if (p.kind === 'human') p.rating = p.ratings[ladder] ?? null;
     return {
         id,
+        ...(ror ? { ror: true, rorCivs: true } : {}),
         title: lobby?.title || a2cText(data.name) || 'Age of Empires II Game',
         isRanked: false,
         isQuickPlay: false,
@@ -1016,6 +1042,21 @@ function gameFromCompanionLobby(data, lobby, m, now) {
     };
 }
 
+// A Return of Rome game's civs from the socket's record of it (Relic's launch data can't name them): humans by profile id,
+// AIs in slot order. Returns whether any civ was set.
+function rorCivsFromCompanion(game, data) {
+    const theirs = (Array.isArray(data.players) ? data.players : []).filter(p => p && typeof p === 'object' && p.status !== 'closed');
+    const civOf = p => { const n = a2cText(p.civName); return n ? (A2C_CIV_FIXES[n] || n) : null; };
+    const humans = new Map(theirs.filter(p => p.status !== 'ai' && isProfileId(p.profileId)).map(p => [p.profileId, civOf(p)]));
+    const ais = theirs.filter(p => p.status === 'ai').map(civOf);
+    let set = false, ai = 0;
+    for (const p of game.players) {
+        const civ = p.kind === 'human' ? humans.get(p.id) : ais[ai++];
+        if (civ) { p.civ = civ; p.civRor = true; set = true; }
+    }
+    return set;
+}
+
 // The socket lists a lobby game (data): confirm ours, or add one we missed, or bring back one ended without a result.
 // leftList: called as its lobby leaves our list (pollRelic still holds it in activeMatches then).
 function noteCompanionLobby(data, now, leftList = false) {
@@ -1027,6 +1068,7 @@ function noteCompanionLobby(data, now, leftList = false) {
     const live = liveGames.get(id);
     if (live) {
         if (!live.confirmedAt) { live.confirmedAt = now; saveLiveGamesSoon(); }
+        if (live.ror && !live.rorCivs && rorCivsFromCompanion(live, data)) { live.rorCivs = true; spectateDirty = true; saveLiveGamesSoon(); }
         return id;
     }
     if (!leftList && activeMatches.has(id)) return id; // still in our lobby list: a game once it leaves it (noteLobbyGone)
@@ -1296,7 +1338,13 @@ function saveProfileCache() {
         if (unrankedFailedAt.has(id) && !u.profileAt) continue;
         if (now - (u.lastSeen ?? 0) < PROFILE_SAVE_SEEN_MS) unranked.push([id, u]);
     }
-    writeJsonAtomic(PROFILE_CACHE_PATH, { version: 1, savedAt: now, profiles, unranked }, { compact: true });
+    // Unranked bests: kept UNRANKED_BEST_KEEP_MS whether or not the player was seen lately (one read each)
+    const best = [];
+    for (const [id, b] of unrankedBest) {
+        if (now - b.at > UNRANKED_BEST_KEEP_MS) unrankedBest.delete(id);
+        else best.push([id, b]);
+    }
+    writeJsonAtomic(PROFILE_CACHE_PATH, { version: 1, savedAt: now, profiles, unranked, best }, { compact: true });
 }
 // Called once at start, before anything reads the caches
 function loadProfileCache() {
@@ -1315,7 +1363,12 @@ function loadProfileCache() {
                 unrankedCache.set(id, { ...u, lastSeen: num(u.lastSeen) ?? u.fetchedAt });
             }
         }
-        console.log(`Ratings: ${profileCache.size} profiles and ${unrankedCache.size} Unranked records from ${path.basename(PROFILE_CACHE_PATH)}`);
+        for (const [id, b] of Array.isArray(data.best) ? data.best : []) {
+            if (isProfileId(id) && b && Number.isFinite(b.at) && now - b.at < UNRANKED_BEST_KEEP_MS && (b.best === null || Number.isFinite(b.best))) {
+                unrankedBest.set(id, { best: b.best, at: b.at });
+            }
+        }
+        console.log(`Ratings: ${profileCache.size} profiles, ${unrankedCache.size} Unranked records and ${unrankedBest.size} bests from ${path.basename(PROFILE_CACHE_PATH)}`);
     } catch (e) {
         if (e.code !== 'ENOENT') console.error(`Reading ${path.basename(PROFILE_CACHE_PATH)} failed:`, e.message);
     }
@@ -1588,6 +1641,18 @@ async function serveSpectateMatch(res, id, byPlayer = false) {
         result = found.ended.result || emptyResult('pending');
     }
     const game = await withRelicProfiles(found.game, found.status === 'live');
+    // Unranked best: shown when the game's ladder is Unranked (or it has none): read for its players, in the background,
+    // so the page's next refresh has it; one already read is applied now
+    if (game) {
+        const humans = game.players.filter(p => p.kind === 'human' && isProfileId(p.id));
+        if (!game.ladder || game.ladder === '0') askUnrankedBest(humans.map(p => p.id));
+        game.players = game.players.map(p => {
+            const s = p.kind === 'human' ? p.stats?.['0'] : null;
+            const best = s ? unrankedBestFor(p.id, found.status === 'live' ? p.ratings?.['0'] : undefined) : undefined;
+            if (best === undefined) return p;
+            return { ...p, stats: { ...p.stats, '0': { ...s, highest: (s.games ?? 0) >= UNRANKED_BEST_MIN_GAMES ? best : null } } };
+        });
+    }
     // While the matchmaking games' list isn't current (a restart before its first whole list, or its socket down), a game
     // not live here may still be running: stale, so the page says the live data is unavailable and keeps asking, rather
     // than "not found" (or, for a player, an older ended game as their latest)
@@ -2312,9 +2377,14 @@ function ratingsFor(id, scrapedPlayers) {
 // rating, last played in September, is 1052 after 349 games on the source's profile page, the numbers the other lobby
 // site showed. About half the players the lookup leaves out have such a record. So each player it leaves out is looked up
 // once more on their own profile (gzipped, a few KB for most, up to ~100 KB), one at a time, at least
-// UNRANKED_PROFILE_GAP_MS apart, players
-// in a lobby before those in games. An inactive record can't change until the player plays Unranked again, and then the
-// lookup has them, so the profile's answer (a record or none) is kept for UNRANKED_PROFILE_KEEP_MS.
+// UNRANKED_PROFILE_GAP_MS apart, players in a lobby before those in games. An inactive record can't change until the
+// player plays Unranked again, and then the lookup has them, so the profile's answer (a record or none) is kept for
+// UNRANKED_PROFILE_KEEP_MS.
+// The best rating the source shows is the highest in the player's history since mid-2023 (unrankedFromProfile), which
+// only the profile has; the bulk lookup's maxRating restarts after a pause (it matched the source for 25 of 106 players).
+// It is shown on a match page whose ladder is Unranked, so the players of such a page are read on their profiles in a
+// second, lower queue (unrankedBestWanted: only when no left-out player waits, and leaving UNRANKED_BEST_RESERVE requests
+// of each window), and each best (unrankedBest) is kept UNRANKED_BEST_KEEP_MS, raised by every newer rating.
 // The source's API allows 16 requests per window of about 10 s per address (X-RateLimit-Limit, -Remaining, and -Reset in
 // seconds; HTTP 429 with Retry-After past it): 400 ms apart, the profiles alone were refused. Both lookups follow those
 // headers (companionLimit); the profiles leave COMPANION_RESERVE requests of each window to the bulk lookup, which serves
@@ -2329,6 +2399,41 @@ const UNRANKED_REFRESH_MS = 10 * 60 * 1000;
 const UNRANKED_GAP_MS = 500;
 const UNRANKED_PROFILE_GAP_MS = 400;
 const UNRANKED_PROFILE_KEEP_MS = 24 * 60 * 60 * 1000;
+const UNRANKED_BEST_RESERVE = 8;
+const UNRANKED_BEST_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+const UNRANKED_BEST_RETRY_MS = 10 * 60 * 1000;
+const unrankedBest = new Map(); // profile id -> { best (null: no rating since the cut-off), at }
+const unrankedBestWanted = new Set(); // queued for their best only
+const unrankedBestFailedAt = new Map();
+
+// The best known for a player (undefined: not read, or too old), raised by a newer rating
+function unrankedBestFor(id, rating) {
+    const b = unrankedBest.get(id);
+    if (!b || Date.now() - b.at > UNRANKED_BEST_KEEP_MS) return undefined;
+    if (Number.isFinite(rating) && (b.best === null || rating > b.best)) b.best = rating;
+    return b.best;
+}
+
+// A record's best from the player's read best, when there is one (not under UNRANKED_BEST_MIN_GAMES games)
+function withUnrankedBest(id, stats) {
+    if (!stats) return stats;
+    const best = unrankedBestFor(id, stats.rating);
+    if (best === undefined) return stats;
+    stats.highest = (stats.games ?? 0) >= UNRANKED_BEST_MIN_GAMES ? best : null;
+    return stats;
+}
+
+// Queues the best of players shown on a match page (those with enough Unranked games, not read lately)
+function askUnrankedBest(ids) {
+    const now = Date.now();
+    for (const id of ids) {
+        if (!isProfileId(id) || unrankedBestFor(id) !== undefined || now - (unrankedBestFailedAt.get(id) ?? -Infinity) < UNRANKED_BEST_RETRY_MS) continue;
+        const u = unrankedCache.get(id)?.stats;
+        if (u && (u.games ?? 0) < UNRANKED_BEST_MIN_GAMES) continue;
+        unrankedBestWanted.add(id);
+    }
+    if (!unrankedProfileRunning && unrankedBestWanted.size) fetchUnrankedProfiles().catch(e => console.error('Unranked profiles:', e));
+}
 
 // Notes the window left after an answer (meta: httpsGet's status and headers)
 function noteCompanionLimit(meta) {
@@ -2387,25 +2492,34 @@ function unrankedStats(p) {
 // history since UNRANKED_BEST_SINCE: that reproduces the source's best for 89 of 106 lobby players and 28 of 28 out of
 // sample, against 25 and 6 for the entry's maxRating, which restarts after a pause.
 const UNRANKED_BEST_SINCE = Date.UTC(2023, 5, 15);
-function unrankedFromProfile(profile) {
-    const entry = Array.isArray(profile?.leaderboards) ? profile.leaderboards.find(l => l && l.leaderboardId === 'unranked') : null;
-    if (!entry || !Number.isFinite(num(entry.rating))) return null;
-    const record = unrankedStats(entry);
-    const history = Array.isArray(profile.ratings) ? profile.ratings.find(r => r && r.leaderboardId === 'unranked')?.ratings : null;
-    if (!Array.isArray(history) || !history.length) return record;
+// The profile's Unranked history: its largest game count and its best since UNRANKED_BEST_SINCE (null: none), or null
+// when the profile has no history
+function unrankedHistory(profile) {
+    const history = Array.isArray(profile?.ratings) ? profile.ratings.find(r => r && r.leaderboardId === 'unranked')?.ratings : null;
+    if (!Array.isArray(history) || !history.length) return null;
     let games = null, best = null;
     for (const h of history) {
         const g = num(h?.games), r = num(h?.rating), at = Date.parse(h?.date);
         if (Number.isFinite(g) && (games === null || g > games)) games = g;
         if (Number.isFinite(r) && at >= UNRANKED_BEST_SINCE && (best === null || r > best)) best = r;
     }
-    if (entry.active === false && games !== null && games > record.games) {
-        record.games = games;
+    return { games, best };
+}
+
+// A player's Unranked record from their profile, noting their best (unrankedBest) when the profile has a history
+function unrankedFromProfile(profile, id) {
+    const history = unrankedHistory(profile);
+    if (history) unrankedBest.set(id, { best: history.best, at: Date.now() });
+    const entry = Array.isArray(profile?.leaderboards) ? profile.leaderboards.find(l => l && l.leaderboardId === 'unranked') : null;
+    if (!entry || !Number.isFinite(num(entry.rating))) return null;
+    const record = unrankedStats(entry);
+    if (!history) return record;
+    if (entry.active === false && history.games !== null && history.games > record.games) {
+        record.games = history.games;
         record.wins = null;
         record.winp = null;
     }
-    record.highest = record.games >= UNRANKED_BEST_MIN_GAMES ? best : null;
-    return record;
+    return withUnrankedBest(id, record);
 }
 
 function askUnrankedProfiles(ids) {
@@ -2417,7 +2531,29 @@ async function fetchUnrankedProfiles() {
     unrankedProfileRunning = true;
     let failures = 0, failedSinceLog = 0, loggedAt = 0;
     try {
-        while (unrankedProfileWanted.size) {
+        while (unrankedProfileWanted.size || unrankedBestWanted.size) {
+            if (!unrankedProfileWanted.size) {
+                // Only bests wait: the lower queue, leaving more of the window
+                const wait = companionWaitMs(UNRANKED_BEST_RESERVE);
+                if (wait > 0) { await sleep(wait); continue; }
+                const id = unrankedBestWanted.values().next().value;
+                const meta = {};
+                try {
+                    const p = JSON.parse(await httpsGet(`${COMPANION_API}/profiles/${id}`, COMPANION_GZIP_HEADERS, meta).finally(() => noteCompanionLimit(meta)));
+                    const history = unrankedHistory(p);
+                    unrankedBest.set(id, { best: history ? history.best : null, at: Date.now() });
+                    const entry = unrankedCache.get(id);
+                    if (entry?.stats) withUnrankedBest(id, entry.stats);
+                    spectateDirty = true;
+                } catch (e) {
+                    if (meta.status === 429) continue; // still wanted: asked again once the window has passed
+                    if (e.message === 'HTTP 404') unrankedBest.set(id, { best: null, at: Date.now() });
+                    else unrankedBestFailedAt.set(id, Date.now());
+                }
+                unrankedBestWanted.delete(id);
+                if (unrankedBestWanted.size || unrankedProfileWanted.size) await sleep(UNRANKED_PROFILE_GAP_MS);
+                continue;
+            }
             const wait = companionWaitMs(COMPANION_RESERVE);
             if (wait > 0) { await sleep(wait); continue; }
             // A player in a lobby first: the lobby list shows Unranked by default
@@ -2431,7 +2567,8 @@ async function fetchUnrankedProfiles() {
                 let record = null;
                 try {
                     const p = JSON.parse(await httpsGet(`${COMPANION_API}/profiles/${id}`, COMPANION_GZIP_HEADERS, meta).finally(() => noteCompanionLimit(meta)));
-                    record = unrankedFromProfile(p);
+                    record = unrankedFromProfile(p, id);
+                    unrankedBestWanted.delete(id);
                 } catch (e) {
                     if (meta.status === 429) continue; // still wanted: asked again once the window has passed
                     if (e.message !== 'HTTP 404') throw e; // no such profile: no record
@@ -2459,7 +2596,7 @@ async function fetchUnrankedProfiles() {
             unrankedProfileWanted.delete(id);
             // After failures, wait longer: 1 s doubling to a minute
             const gap = failures ? Math.min(60000, 1000 * 2 ** (failures - 1)) : UNRANKED_PROFILE_GAP_MS;
-            if (unrankedProfileWanted.size) await sleep(gap);
+            if (unrankedProfileWanted.size || unrankedBestWanted.size) await sleep(gap);
         }
     } finally {
         unrankedProfileRunning = false;
@@ -2482,7 +2619,7 @@ async function fetchUnranked() {
                 const found = new Map();
                 for (const p of data.players) {
                     const id = p && typeof p === 'object' ? profileIdOf(p.profileId) : 0;
-                    if (asked.has(id)) found.set(id, unrankedStats(p));
+                    if (asked.has(id)) found.set(id, withUnrankedBest(id, unrankedStats(p)));
                 }
                 const now = Date.now(), leftOut = [];
                 for (const id of chunk) {
@@ -2767,6 +2904,7 @@ function buildLobbies(requested = new Set()) {
         const sm = scrapedById.get(String(m.id));
         const hostId = hostIdOf(m);
         const opts = m.relicOptions || {};
+        const ror = isRorLobby(opts);
 
         const parsedPlayers = m.rawPlayers.map(p => {
             const cached = profileCache.get(p.id);
@@ -2781,13 +2919,18 @@ function buildLobbies(requested = new Set()) {
             // aoe2lobby.com saying Hidden) it is Hidden, and codes are decoded only while Relic says civs are shown.
             let rawCiv;
             if (opts['85'] === '1' || lp?.rawCiv === 'Hidden') rawCiv = 'Hidden';
+            else if (opts['85'] === '0' && ror) {
+                // Return of Rome's numbering (Random and the like decode as in AoE2); not learned from
+                rawCiv = mergeRelicField(m.id, 'civ:' + p.id, 'civ', p.civCode, lp?.rawCiv ?? undefined, now,
+                    { decoded: rorCivLabel(p.civCode) ?? relicDecode('civ', p.civCode), learn: false }) ?? null;
+            }
             else if (opts['85'] === '0') rawCiv = mergeRelicField(m.id, 'civ:' + p.id, 'civ', p.civCode, lp?.rawCiv ?? undefined, now) ?? sp?.rawCiv ?? null;
             else rawCiv = lp?.rawCiv ?? sp?.rawCiv ?? null;
             return {
                 // The team as Relic's slot has it now, else as aoe2lobby.com last listed it
                 id: p.id, name, ...lobbyTeam(p.teamCode ?? lp?.team ?? null), elo: cached ? cached.rating : null,
                 totalGames: cached?.totalGames || 0, totalWins: cached?.totalWins || 0, winRate: cached?.winRate ? String(cached.winRate).replace(/%?$/, '%') : "0.0%",
-                steamProfile, civ: rawCiv ? civLabel(rawCiv) : null, civRor: ROR_SHARED_LABELS.has(rawCiv), statsPending: false, // set by markPendingStats
+                steamProfile, civ: rawCiv ? civLabel(rawCiv) : null, civRor: (ror && !!rawCiv && rawCiv !== 'Hidden') || ROR_SHARED_LABELS.has(rawCiv), statsPending: false, // set by markPendingStats
                 slot: p.slot // the in-game lobby's order (the list itself has the host first)
             };
         });
