@@ -89,9 +89,11 @@ function isMatchId(s) {
 }
 
 const MAX_UPSTREAM_BODY = 8 * 1024 * 1024;
-function httpsGet(url, headers) {
+// meta, if given, receives the answer's status and headers (also for a failed answer)
+function httpsGet(url, headers, meta) {
     return new Promise((resolve, reject) => {
         const req = https.get(url, { timeout: 5000, headers }, (res) => {
+            if (meta) { meta.status = res.statusCode; meta.headers = res.headers; }
             if (res.statusCode !== 200) { res.resume(); clearTimeout(deadline); return reject(new Error('HTTP ' + res.statusCode)); }
             const chunks = [];
             let size = 0;
@@ -1985,14 +1987,42 @@ function ratingsFor(id, scrapedPlayers) {
 // once more on their own profile (gzipped, about 3.5 KB), one at a time, at least UNRANKED_PROFILE_GAP_MS apart, players
 // in a lobby before those in games. An inactive record can't change until the player plays Unranked again, and then the
 // lookup has them, so the profile's answer (a record or none) is kept for UNRANKED_PROFILE_KEEP_MS.
+// The source's API allows 16 requests per window of about 10 s per address (X-RateLimit-Limit, -Remaining, and -Reset in
+// seconds; HTTP 429 with Retry-After past it): 400 ms apart, the profiles alone were refused. Both lookups follow those
+// headers (companionLimit); the profiles leave COMPANION_RESERVE requests of each window to the bulk lookup, which serves
+// the lobby list, and a refused profile is asked again after the window rather than given up.
 const COMPANION_API = 'https://data.aoe2companion.com/api';
 const COMPANION_HEADERS = { 'User-Agent': 'aoe2lobby.online (+https://aoe2lobby.online)' };
 const COMPANION_GZIP_HEADERS = { ...COMPANION_HEADERS, 'Accept-Encoding': 'gzip' };
+const COMPANION_RESERVE = 4;
+const companionLimit = { remaining: null, resetAt: 0 }; // from the last answer's headers
 const UNRANKED_BATCH = 50;
 const UNRANKED_REFRESH_MS = 10 * 60 * 1000;
 const UNRANKED_GAP_MS = 500;
 const UNRANKED_PROFILE_GAP_MS = 400;
 const UNRANKED_PROFILE_KEEP_MS = 24 * 60 * 60 * 1000;
+
+// Notes the window left after an answer (meta: httpsGet's status and headers)
+function noteCompanionLimit(meta) {
+    const h = meta.headers || {}, now = Date.now();
+    const remaining = num(h['x-ratelimit-remaining']), reset = num(h['x-ratelimit-reset']), retry = num(h['retry-after']);
+    if (meta.status === 429) {
+        companionLimit.remaining = 0;
+        companionLimit.resetAt = now + 1000 * Math.min(120, Math.max(1, retry ?? reset ?? 10));
+        return;
+    }
+    if (remaining !== null) companionLimit.remaining = remaining;
+    if (reset !== null) companionLimit.resetAt = now + 1000 * Math.min(120, Math.max(0, reset));
+}
+
+// How long to wait before a request that must leave `reserve` requests of the window (0: go now)
+function companionWaitMs(reserve) {
+    const now = Date.now();
+    if (now >= companionLimit.resetAt || companionLimit.remaining === null || companionLimit.remaining > reserve) return 0;
+    return companionLimit.resetAt - now + 250;
+}
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // profile id -> { stats (rating, games, wins, winp, highest, streak) or null, fetchedAt, lastSeen, and profileAt when
 // the answer came from the player's profile }
 const unrankedCache = new Map();
@@ -2026,19 +2056,23 @@ async function fetchUnrankedProfiles() {
     let failures = 0, failedSinceLog = 0, loggedAt = 0;
     try {
         while (unrankedProfileWanted.size) {
+            const wait = companionWaitMs(COMPANION_RESERVE);
+            if (wait > 0) { await sleep(wait); continue; }
             // A player in a lobby first: the lobby list shows Unranked by default
             const now = Date.now();
             let id = null;
             for (const w of unrankedProfileWanted) if (now - (playerSeen.get(w)?.last ?? -Infinity) < STAY_GAP_MS) { id = w; break; }
             if (id === null) id = unrankedProfileWanted.values().next().value;
             const prev = unrankedCache.get(id);
+            const meta = {};
             try {
                 let record = null;
                 try {
-                    const p = JSON.parse(await httpsGet(`${COMPANION_API}/profiles/${id}`, COMPANION_GZIP_HEADERS));
+                    const p = JSON.parse(await httpsGet(`${COMPANION_API}/profiles/${id}`, COMPANION_GZIP_HEADERS, meta).finally(() => noteCompanionLimit(meta)));
                     const u = p && Array.isArray(p.leaderboards) ? p.leaderboards.find(l => l && l.leaderboardId === 'unranked') : null;
                     if (u && Number.isFinite(num(u.rating))) record = unrankedStats(u);
                 } catch (e) {
+                    if (meta.status === 429) continue; // still wanted: asked again once the window has passed
                     if (e.message !== 'HTTP 404') throw e; // no such profile: no record
                 }
                 const at = Date.now();
@@ -2064,7 +2098,7 @@ async function fetchUnrankedProfiles() {
             unrankedProfileWanted.delete(id);
             // After failures, wait longer: 1 s doubling to a minute
             const gap = failures ? Math.min(60000, 1000 * 2 ** (failures - 1)) : UNRANKED_PROFILE_GAP_MS;
-            if (unrankedProfileWanted.size) await new Promise(resolve => setTimeout(resolve, gap));
+            if (unrankedProfileWanted.size) await sleep(gap);
         }
     } finally {
         unrankedProfileRunning = false;
@@ -2075,9 +2109,13 @@ async function fetchUnranked() {
     unrankedRunning = true;
     try {
         while (unrankedWanted.size) {
+            const wait = companionWaitMs(0);
+            if (wait > 0) await sleep(wait);
             const chunk = [...unrankedWanted].slice(0, UNRANKED_BATCH);
+            const meta = {};
             try {
-                const data = JSON.parse(await httpsGet(`${COMPANION_API}/leaderboards/unranked?profile_ids=${chunk.join(',')}`, COMPANION_HEADERS));
+                const data = JSON.parse(await httpsGet(`${COMPANION_API}/leaderboards/unranked?profile_ids=${chunk.join(',')}`, COMPANION_HEADERS, meta)
+                    .finally(() => noteCompanionLimit(meta)));
                 if (!data || !Array.isArray(data.players)) throw new Error('no players list in the answer');
                 const asked = new Set(chunk);
                 const found = new Map();
@@ -2098,6 +2136,7 @@ async function fetchUnranked() {
                 rebuildSoon(); // the spinners these answers end
                 spectateDirty = true; // and the Spectate players' Unranked ratings
             } catch (e) {
+                if (meta.status === 429) continue; // still wanted: asked again once the window has passed
                 console.error('Unranked ratings (aoe2companion):', e.message);
                 const failedAt = Date.now();
                 for (const id of chunk) unrankedFailedAt.set(id, failedAt);
