@@ -86,6 +86,51 @@ const MODS_ICON = '<svg class="nav-mods-icon" viewBox="0 0 24 24" aria-hidden="t
     '<stop offset="0" stop-color="#f8e39a"/><stop offset=".55" stop-color="#d4af37"/><stop offset="1" stop-color="#8f6a1c"/></linearGradient></defs>' +
     '<path fill="url(#navModsGold)" stroke="#5a4210" stroke-width=".6" d="M10 3.5a2 2 0 0 1 4 0V5h4a1 1 0 0 1 1 1v4h1.5a2 2 0 0 1 0 4H19v4a1 1 0 0 1-1 1h-4v-1.5a2 2 0 0 0-4 0V19H6a1 1 0 0 1-1-1v-4h1.5a2 2 0 0 0 0-4H5V6a1 1 0 0 1 1-1h4z"/></svg>';
 
+// Sorting for tables marked data-sortable: each heading with data-sort ("num" or "text") becomes a button. The first click
+// sorts text A to Z and numbers highest first (data-sort-asc: lowest first), the next reverses. A cell's data-v is its
+// value (its text when absent); empty values go last either way, and ties keep the page's own order.
+const SORT_SCRIPT = `<script>
+(function () {
+    var collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    Array.prototype.forEach.call(document.querySelectorAll('table[data-sortable]'), function (table) {
+        var body = table.tBodies[0], head = table.tHead && table.tHead.rows[0];
+        if (!body || !head) return;
+        var rows = Array.prototype.slice.call(body.rows), heads = Array.prototype.slice.call(head.cells);
+        heads.forEach(function (th, col) {
+            var type = th.getAttribute('data-sort');
+            if (!type) return;
+            var button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'seo-sort';
+            while (th.firstChild) button.appendChild(th.firstChild);
+            th.appendChild(button);
+            button.addEventListener('click', function () {
+                var now = th.getAttribute('aria-sort');
+                var dir = now === 'descending' ? 'ascending' : now === 'ascending' ? 'descending'
+                    : type === 'text' || th.hasAttribute('data-sort-asc') ? 'ascending' : 'descending';
+                heads.forEach(function (h) { h.removeAttribute('aria-sort'); });
+                th.setAttribute('aria-sort', dir);
+                var sign = dir === 'ascending' ? 1 : -1;
+                var keyed = rows.map(function (row, i) {
+                    var cell = row.cells[col], v = cell ? cell.getAttribute('data-v') : '';
+                    if (v === null) v = cell.textContent.trim();
+                    var k = type === 'text' ? (v || null) : (v === '' ? null : Number(v));
+                    return { row: row, k: k === null || (type !== 'text' && !isFinite(k)) ? null : k, i: i };
+                });
+                keyed.sort(function (a, b) {
+                    if (a.k === null || b.k === null) return a.k === b.k ? a.i - b.i : a.k === null ? 1 : -1;
+                    var c = type === 'text' ? collator.compare(a.k, b.k) : a.k - b.k;
+                    return c ? c * sign : a.i - b.i;
+                });
+                var frag = document.createDocumentFragment();
+                keyed.forEach(function (x) { frag.appendChild(x.row); });
+                body.appendChild(frag);
+            });
+        });
+    });
+})();
+</script>`;
+
 // The page around the content: the site's header, stylesheet, icons, preview tags and analytics
 function page({ title, description, path, indexable, jsonLd, body, stylesHref }) {
     const url = SITE_URL + path;
@@ -134,7 +179,7 @@ ${body}
             <p>${SITE_NAME} is a fan-made site and isn't affiliated with Microsoft, Xbox Game Studios, World's Edge or Forgotten Empires.</p>
         </footer>
     </div>
-    <!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "f2cacd7749024f8ba136403fdf2d8b78"}'></script><!-- End Cloudflare Web Analytics -->
+${body.includes('data-sortable') ? SORT_SCRIPT + '\n' : ''}    <!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "f2cacd7749024f8ba136403fdf2d8b78"}'></script><!-- End Cloudflare Web Analytics -->
 </body>
 </html>
 `;
@@ -157,10 +202,10 @@ function renderMapsIndex({ list, slugOf, since, stylesHref }) {
     const crumbs = breadcrumbs([{ name: 'Lobbies', path: '/' }, { name: 'Maps', path: '/maps/' }]);
     const rows = shown.map((m, i) => `                    <tr>
                         <td class="seo-num">${i + 1}</td>
-                        <td><a href="${esc(mapPath(slugOf.get(m.name)))}">${esc(m.name)}</a></td>
-                        <td class="seo-num">${number(m.lobbies)}</td>
-                        <td class="seo-num">${number(m.players)}</td>
-                        <td class="seo-date">${m.last ? date(m.last) : ''}</td>
+                        <td class="seo-map"><a href="${esc(mapPath(slugOf.get(m.name)))}">${esc(m.name)}</a></td>
+                        <td class="seo-num" data-v="${m.lobbies || 0}">${number(m.lobbies)}</td>
+                        <td class="seo-num" data-v="${m.players || 0}">${number(m.players)}</td>
+                        <td class="seo-date" data-v="${m.last || ''}">${m.last ? date(m.last) : ''}</td>
                     </tr>`).join('\n');
     const sinceText = since ? ` since ${date(since)}` : '';
     const body = `${crumbs.html}
@@ -172,8 +217,8 @@ function renderMapsIndex({ list, slugOf, since, stylesHref }) {
             <section class="glass-panel seo-panel">
                 <h2>Maps by lobbies seen</h2>
                 <div class="seo-table-wrap">
-                <table class="seo-table">
-                    <thead><tr><th class="seo-num">#</th><th>Map</th><th class="seo-num">Lobbies</th><th class="seo-num">Players</th><th>Last lobby</th></tr></thead>
+                <table class="seo-table seo-maps" data-sortable>
+                    <thead><tr><th class="seo-num" data-sort="num" data-sort-asc>#</th><th data-sort="text">Map</th><th class="seo-num" data-sort="num" aria-sort="descending">Lobbies</th><th class="seo-num" data-sort="num">Players</th><th data-sort="num">Last lobby</th></tr></thead>
                     <tbody>
 ${rows}
                     </tbody>
@@ -239,21 +284,22 @@ ${open.map(l => lobbyItem(l, isMatchId)).join('\n')}
         const nameHtml = Number.isInteger(p.id) && p.id > 0
             ? `<a href="https://www.aoe2insights.com/user/relic/${p.id}" target="_blank" rel="nofollow noopener" title="AoE2Insights profile">${esc(p.name)}</a>`
             : esc(p.name);
+        const value = v => (typeof v === 'number' && Number.isFinite(v) ? v : '');
         return `                    <tr>
                         <td class="seo-num">${i + 1}</td>
                         <td class="seo-player">${nameHtml}</td>
-                        <td class="seo-num">${number(p.count)}</td>
-                        <td class="seo-num">${rating}</td>
-                        <td class="seo-num">${games}</td>
-                        <td class="seo-num">${winp}</td>
-                        <td class="seo-date">${p.lastSeen ? date(p.lastSeen) : ''}</td>
+                        <td class="seo-num" data-v="${value(p.count)}">${number(p.count)}</td>
+                        <td class="seo-num" data-v="${s ? value(s.rating) : ''}">${rating}</td>
+                        <td class="seo-num" data-v="${s ? value(s.games) : ''}">${games}</td>
+                        <td class="seo-num" data-v="${s && s.games > 0 ? value(s.winp) : ''}">${winp}</td>
+                        <td class="seo-date" data-v="${value(p.lastSeen)}">${p.lastSeen ? date(p.lastSeen) : ''}</td>
                     </tr>`;
     }).join('\n');
     const playersSection = players.length
         ? `                <p>The ${players.length === 1 ? 'player' : `${number(players.length)} players`} seen in the most ${esc(name)} lobbies${sinceText}. A player counts once per lobby. Rating, games and win rate are for each player's most played ladder, as last seen in a lobby.</p>
                 <div class="seo-table-wrap">
-                <table class="seo-table seo-players">
-                    <thead><tr><th class="seo-num">#</th><th>Player</th><th class="seo-num">Lobbies</th><th class="seo-num">Rating</th><th class="seo-num">Games</th><th class="seo-num">Win rate</th><th>Last seen</th></tr></thead>
+                <table class="seo-table seo-players" data-sortable>
+                    <thead><tr><th class="seo-num" data-sort="num" data-sort-asc>#</th><th data-sort="text">Player</th><th class="seo-num" data-sort="num" aria-sort="descending">Lobbies</th><th class="seo-num" data-sort="num">Rating</th><th class="seo-num" data-sort="num">Games</th><th class="seo-num" data-sort="num">Win rate</th><th data-sort="num">Last seen</th></tr></thead>
                     <tbody>
 ${rows}
                     </tbody>

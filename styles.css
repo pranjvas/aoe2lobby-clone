@@ -2140,6 +2140,69 @@ button.civ-chip {
     white-space: nowrap;
 }
 
+/* Sortable headings (map-pages.js makes each a button): an arrow shows the sorted column and its direction, on the
+   left of right-aligned number columns */
+.seo-sort {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3em;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.seo-num .seo-sort {
+    flex-direction: row-reverse;
+}
+
+.seo-sort::after {
+    content: '▼';
+    width: 1em;
+    font-size: 0.7em;
+    text-align: center;
+    opacity: 0;
+}
+
+th[data-sort="text"] .seo-sort::after,
+th[data-sort-asc] .seo-sort::after {
+    content: '▲';
+}
+
+.seo-sort:hover {
+    color: var(--gold-primary);
+}
+
+.seo-sort:hover::after {
+    opacity: 0.45;
+}
+
+th[aria-sort] .seo-sort {
+    color: var(--gold-primary);
+}
+
+th[aria-sort] .seo-sort::after {
+    opacity: 1;
+}
+
+th[aria-sort="descending"] .seo-sort::after {
+    content: '▼';
+}
+
+th[aria-sort="ascending"] .seo-sort::after {
+    content: '▲';
+}
+
+.seo-sort:focus-visible {
+    outline: 2px solid var(--gold-primary);
+    outline-offset: 2px;
+    border-radius: 2px;
+}
+
 .seo-table td.seo-num,
 .seo-table th.seo-num {
     text-align: right;
@@ -2231,14 +2294,19 @@ button.civ-chip {
     }
 }
 
-/* Phones: a map page's player table keeps names whole; Games and Last seen give way, the ladder goes under the rating */
+/* Phones: a map page's player table keeps names whole; Games and Last seen give way, the ladder goes under the rating.
+   The map list keeps map names whole too, and its Last lobby gives way. */
 @media (max-width: 600px) {
     .seo-table th,
     .seo-table td {
         padding: 0.4rem 0.35rem;
     }
-    .seo-table td.seo-player {
+    .seo-table td.seo-player,
+    .seo-table td.seo-map {
         min-width: 7.5rem;
+    }
+    .seo-maps th:nth-child(5), .seo-maps td:nth-child(5) {
+        display: none;
     }
     .seo-table td small {
         display: block;
@@ -2246,6 +2314,23 @@ button.civ-chip {
     .seo-players th:nth-child(5), .seo-players td:nth-child(5),
     .seo-players th:nth-child(7), .seo-players td:nth-child(7) {
         display: none;
+    }
+    /* Only the sorted column shows its arrow, beside the heading without widening the column */
+    th:not([aria-sort]) .seo-sort::after {
+        display: none;
+    }
+    .seo-sort {
+        position: relative;
+    }
+    .seo-sort::after {
+        position: absolute;
+        top: 50%;
+        left: 100%;
+        transform: translateY(-50%);
+    }
+    .seo-num .seo-sort::after {
+        left: auto;
+        right: 100%;
     }
 }
 
