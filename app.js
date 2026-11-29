@@ -39,6 +39,9 @@ for (const key of Object.keys(defaultState)) {
 if (storedState.eloType === 'auto' && !storedState.eloDefaultV2) storedState.eloType = '0';
 const state = { ...defaultState, ...storedState, eloDefaultV2: true };
 const MAPS_RECENT_MAX = 5;
+// Auto (Most Played) picks among these only, as the server does: the others (DM, console, event ladders) are shown only
+// when picked by name
+const AUTO_LADDERS = ['0', '3', '4', '13', '14'];
 state.mapsRecent = [...new Set(Array.isArray(state.mapsRecent) ? state.mapsRecent.filter(m => typeof m === 'string' && m) : [])].slice(0, MAPS_RECENT_MAX);
 // A map page's link (/?map=<name>) opens the Maps tab on that map; the address goes back to plain "/"
 const linkedMap = location.pathname === '/' ? new URLSearchParams(location.search).get('map') : null;
@@ -300,7 +303,7 @@ function parseRelicLobby(match) {
                 const stat = p.allStats[state.eloType];
                 p.displayElo = stat.rating;
                 p.displayGames = stat.games;
-                p.displayWR = stat.winp + '%';
+                p.displayWR = Number.isFinite(stat.winp) ? stat.winp + '%' : null; // unknown for some inactive records
             } else if (state.eloType !== 'auto') {
                 p.displayElo = null;
                 p.displayGames = 0;
@@ -1480,7 +1483,7 @@ function mapPlayerStat(p) {
     if (!all) return null;
     let stat = null;
     if (state.eloType !== 'auto') stat = Object.hasOwn(all, state.eloType) ? all[state.eloType] : null;
-    else for (const key of Object.keys(all)) if (all[key] && (!stat || all[key].games > stat.games)) stat = all[key];
+    else for (const key of AUTO_LADDERS) if (Object.hasOwn(all, key) && all[key] && (!stat || all[key].games > stat.games)) stat = all[key];
     if (!stat || typeof stat !== 'object') return null;
     return { rating: finiteOrNull(stat.rating), games: finiteOrNull(stat.games) ?? 0, winp: finiteOrNull(stat.winp) };
 }
@@ -1989,8 +1992,12 @@ const matchPageId = (/^\/spectate\/(\d{1,15})\/?$/.exec(location.pathname) || []
 const matchView = document.getElementById('matchView');
 const MATCH_POLL_LIVE_MS = 30000;
 const MATCH_POLL_PENDING_MS = 20000;
-// DM 1v1 and DM Team come from players' Relic profiles (the match page's other ladders); the live feed has the rest
-const LADDER_NAMES = Object.assign(Object.create(null), { '0': 'Unranked', '1': 'DM 1v1', '2': 'DM Team', '3': 'RM 1v1', '4': 'RM Team', '13': 'EW 1v1', '14': 'EW Team' });
+// Every ladder the server carries (the Elo Type options); a ladder not named here is left off the match page
+const LADDER_NAMES = Object.assign(Object.create(null), {
+    '0': 'Unranked', '1': 'DM 1v1', '2': 'DM Team', '3': 'RM 1v1', '4': 'RM Team', '13': 'EW 1v1', '14': 'EW Team',
+    '15': 'RM 1v1 (Console)', '16': 'RM Team (Console)', '17': 'EW 1v1 (Console)', '18': 'EW Team (Console)',
+    '25': 'RoR 1v1', '26': 'RoR Team', '27': 'RBW El Reinado', '28': 'RBW El Reinado (Console)'
+});
 let matchData = null; // the last answer that could be read; a failed refresh keeps it on screen
 let matchOkAt = 0; // when that answer arrived (ms)
 let matchRefreshFailed = false;

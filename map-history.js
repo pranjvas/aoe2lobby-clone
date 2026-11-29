@@ -239,7 +239,12 @@ class MapHistoryReader {
 
 // --- One page of a map's players, as the Maps view asks for it (server.js) ----------------------------------------------
 const MAP_SORTS = ['count', 'active', 'recent', 'elo', 'wr', 'games'];
-const MAP_LADDERS = ['auto', '0', '3', '4', '13', '14']; // the Elo Type choices
+// The Elo Type choices: Unranked, DM, RM and EW 1v1 and team, the console RM and EW ladders (15-18), Return of Rome 1v1
+// and team (25, 26) and RBW El Reinado (27, 28), the ladders the game's profiles and the source carry
+const MAP_LADDERS = ['auto', '0', '1', '2', '3', '4', '13', '14', '15', '16', '17', '18', '25', '26', '27', '28'];
+// Auto (Most Played) picks among these only, here, in server.js (pickStat), app.js and map-pages.js, so it never shows a
+// rating without saying which ladder it is (the stored stats also hold the others)
+const AUTO_LADDERS = ['0', '3', '4', '13', '14'];
 const WR_MIN_GAMES = 10; // the win rate sort puts players with fewer games on the ladder after the rest
 
 // A player's numbers on one ladder ('auto': the one they have played most), worked out as app.js does for its cards
@@ -247,7 +252,7 @@ function ladderStat(allStats, ladder) {
     if (!allStats || typeof allStats !== 'object') return null;
     let stat = null;
     if (ladder !== 'auto') stat = Object.hasOwn(allStats, ladder) ? allStats[ladder] : null;
-    else for (const key of Object.keys(allStats)) if (allStats[key] && (!stat || allStats[key].games > stat.games)) stat = allStats[key];
+    else for (const key of AUTO_LADDERS) if (Object.hasOwn(allStats, key) && allStats[key] && (!stat || allStats[key].games > stat.games)) stat = allStats[key];
     if (!stat || typeof stat !== 'object') return null;
     const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
     return { rating: num(stat.rating), games: num(stat.games) ?? 0, winp: num(stat.winp) };
@@ -282,5 +287,5 @@ function mapPlayersPage(sorted, q, offset, limit) {
 
 module.exports = {
     MapHistoryWriter, MapHistoryReader, mapKey, DB_PATH,
-    MAP_SORTS, MAP_LADDERS, ladderStat, sortMapPlayers, mapPlayersPage
+    MAP_SORTS, MAP_LADDERS, AUTO_LADDERS, ladderStat, sortMapPlayers, mapPlayersPage
 };

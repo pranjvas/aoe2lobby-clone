@@ -10,9 +10,11 @@ const REPORT_DIR = process.argv[2] || '.';
 const BASE = (process.argv[3] || 'https://aoe2lobby.online').replace(/\/+$/, '');
 const WAIT_MS = 25000;
 const DETAIL_MAX = 60;
-// Every ladder aoe2lobby.com's sockets send (Quick Play's are 25-30)
-const LADDERS = ['0', '1', '2', '3', '4', '13', '14', '25', '26', '27', '28', '29', '30'];
-const OUR_LADDERS = ['0', '1', '2', '3', '4', '13', '14'];
+// Every ladder aoe2lobby.com's sockets send: console RM/EW 15-18, Return of Rome 25/26, RBW El Reinado 27/28 (5, Battle
+// Royale, and 29/30, RBW Londinium, it doesn't send: kept as a canary)
+// Note: its data host blocks addresses that read it a lot (the server on 28 Nov 2026, this PC on 29 Nov): run this rarely.
+const LADDERS = ['0', '1', '2', '3', '4', '5', '13', '14', '15', '16', '17', '18', '25', '26', '27', '28', '29', '30'];
+const OUR_LADDERS = ['0', '1', '2', '3', '4', '13', '14', '15', '16', '17', '18', '25', '26', '27', '28'];
 const STAT_FIELDS = ['rating', 'games', 'wins', 'streak', 'highest'];
 // The readable names server.js shows for aoe2lobby.com's Azure region labels (as in qa/settings-compare.js)
 const REGION_NAMES = {

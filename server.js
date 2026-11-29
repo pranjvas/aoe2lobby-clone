@@ -6,6 +6,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const ReplayParse = require('./replay-parse.js');
+const { AUTO_LADDERS } = require('./map-history');
 
 process.on('uncaughtException', (err) => { console.error('Uncaught Exception:', err); setTimeout(() => process.exit(1), 1000); });
 process.on('unhandledRejection', (err) => { console.error('Unhandled Rejection:', err); setTimeout(() => process.exit(1), 1000); });
@@ -164,13 +165,14 @@ function ladderFor(matchType, mapName, slotsTotal) {
     return "0";
 }
 
-// The lobby's own ladder, else the ladder the player has played most
+// The lobby's own ladder, else the ladder the player has played most among AUTO_LADDERS (allStats also carries DM,
+// console, Return of Rome and event ladders, which Auto would show unnamed)
 function pickStat(stats, ladder) {
     if (!stats) return null;
     if (own(stats, ladder)) return stats[ladder];
     let best = null;
-    for (const key of Object.keys(stats)) {
-        if (!best || stats[key].games > best.games) best = stats[key];
+    for (const key of AUTO_LADDERS) {
+        if (own(stats, key) && (!best || stats[key].games > best.games)) best = stats[key];
     }
     return best;
 }
@@ -182,7 +184,7 @@ function applyStat(player, stats, ladder) {
     player.elo = stat.rating;
     player.totalGames = stat.games;
     player.totalWins = stat.wins;
-    player.winRate = stat.winp + "%";
+    player.winRate = Number.isFinite(stat.winp) ? stat.winp + "%" : null; // unknown for an inactive Unranked record
 }
 
 // Ladder stats from the scraped files, reduced to { "<ladder id>": { numeric fields } }; null when there are none
@@ -267,12 +269,16 @@ async function fetchProfilesBatch(ids) {
                         }
                     });
                     // Ids Relic answered for but returned nothing about: cache an empty entry so they stop showing as
-                    // pending and aren't re-requested on every build (the 6 h refresh retries them)
+                    // pending and aren't re-requested on every build (the 6 h refresh retries them). One already cached
+                    // is stamped as read now, so a refetch asked for at a game's start isn't asked again every round.
                     const now = Date.now();
                     for (const id of chunk) {
                         profileFailedAt.delete(id);
-                        if (!profileCache.has(id)) {
+                        const entry = profileCache.get(id);
+                        if (!entry) {
                             profileCache.set(id, { alias: 'Unknown', rating: null, totalGames: 0, totalWins: 0, winRate: "0.0", stats: {}, steamProfile: null, fetchedAt: now, lastSeen: now });
+                        } else if (entry.fetchedAt < now - 5000) {
+                            entry.fetchedAt = now;
                         }
                     }
                 }
@@ -332,12 +338,15 @@ function launchSlots(slots, metas, teamCode) {
     });
     if (!taken.some(t => t.human)) return null;
     if (!taken.every(t => !('1' in t.meta) && /^[0-7]$/.test(t.meta['0'] || ''))) return null;
+    // The colour is the slot's scenario player (metaData "ScenarioPlayerIndex", 0-7), which equals the colour pick ("0")
+    // except in scenario lobbies whose picks collide: a scenario ignores the picks (CBA lobbies often have every slot on 0)
+    // and colours its players by slot, as the source and Relic's match history show (42 of 42 slots, 29 Nov 2026).
     return taken.map(t => ({
         kind: t.human ? 'human' : 'ai',
         id: t.human ? t.p['profileInfo.id'] : 0,
         slot: t.slot,
         teamCode: teamCode(t.meta),
-        color: Number(t.meta['0']) + 1,
+        color: Number(/^[0-7]$/.test(t.meta.ScenarioPlayerIndex || '') ? t.meta.ScenarioPlayerIndex : t.meta['0']) + 1,
         raceId: Number.isInteger(t.p.raceID) ? t.p.raceID : null
     }));
 }
@@ -549,10 +558,13 @@ const LAUNCH_MAX_MS = 15000;
 const launchLobbies = new Map(); // lobby id -> the lobby as last built, while it is launching
 
 // Called with each lobby list built: keeps the launching lobbies as built (names, map, settings, ratings) for when they
-// leave the list, and ends the games whose players have moved on
+// leave the list, and every lobby as last built (for a launch only the matchmaking socket sees), ends the games whose
+// players have moved on, and checks the lobby games against that socket's list
 function noteLaunching(lobbies, now) {
     const launching = new Set();
+    lastBuiltLobbies = new Map();
     for (const lobby of lobbies) {
+        if (typeof lobby.id === 'number') lastBuiltLobbies.set(lobby.id, lobby);
         const m = typeof lobby.id === 'number' ? activeMatches.get(lobby.id) : undefined;
         if (m?.launch) {
             launchLobbies.set(lobby.id, lobby);
@@ -562,22 +574,34 @@ function noteLaunching(lobbies, now) {
     // Still listed but launching no more (a lobby that left is handled by noteLobbyGone)
     for (const id of launchLobbies.keys()) if (!launching.has(id) && activeMatches.has(id)) launchLobbies.delete(id);
     noteMovedOn(lobbies, now);
+    checkLobbyGamesAgainstCompanion(now);
 }
 
 // Called by pollRelic for each lobby that left the list (m as last read): one that left while launching is a game in
-// progress, kept when it allows spectators
+// progress, kept when it allows spectators. One that left without a launching reading may still have launched between
+// two reads: a game if the matchmaking socket lists it (now or within GONE_KEEP_MS).
 function noteLobbyGone(m, now) {
     const lobby = launchLobbies.get(m.id);
     launchLobbies.delete(m.id);
-    if (!lobby || !m.launch || !m.launchedAt || m.lastSeen - m.launchedAt > LAUNCH_MAX_MS) return;
+    if (!lobby || !m.launch || !m.launchedAt || m.lastSeen - m.launchedAt > LAUNCH_MAX_MS) {
+        const built = lastBuiltLobbies.get(m.id);
+        if (!built || m.isobservable !== 1 || liveGames.has(m.id)) return;
+        goneLobbies.set(m.id, { lobby: built, m, at: now });
+        const data = companionLobbies.get(m.id);
+        if (data) noteCompanionLobby(data, now, true);
+        return;
+    }
     if (m.isobservable !== 1 || liveGames.has(m.id)) return;
     // An earlier "launch" of this lobby that came to nothing (its players were seen moving on, so it was ended with no
     // result): this one is the real game
     const earlier = endedGames.get(m.id);
     if (earlier && (earlier.game.source !== 'lobby' || earlier.result)) return;
     endedGames.delete(m.id);
-    liveGames.set(m.id, gameFromLaunch(lobby, m, now));
+    const game = gameFromLaunch(lobby, m, now);
+    if (companionLobbies.has(m.id)) game.confirmedAt = now; // the matchmaking socket listed it first
+    liveGames.set(m.id, game);
     spectateDirty = true;
+    spectateFillSoon();
     saveLiveGamesSoon();
 }
 
@@ -594,9 +618,12 @@ function noteLobbyListed(id, now) {
 }
 
 // A player in a lobby this server first saw after a game started, or in a game started after it, has left that game. A
-// game whose players have all left is over; so is one past LIVE_MAX_MS. The same for the matchmaking games (a removal
-// missed while their socket was down would otherwise leave one listed for good). Its result is looked up when its page
-// asks.
+// game whose players have all left is over; so is one past LIVE_MAX_MS (a lobby game the matchmaking socket still lists:
+// LIVE_MAX_CONFIRMED_MS). The same for the matchmaking games (a removal missed while their socket was down would
+// otherwise leave one listed for good). Its result is looked up when its page asks. A lobby game keeps who has been seen
+// leaving (movedOn, saved with it): its players rarely all show up elsewhere at the same moment (8 of 8 players of one
+// game had played other games 3 hours later while it was still listed). Every human must have left: in co-op games
+// against the AI, some humans leaving while the others play on is common.
 function noteMovedOn(lobbies, now) {
     if (!liveGames.size && !companionGames.size) return;
     const since = new Map(); // profile id -> the newest start (ms) of a lobby or game they are in
@@ -608,10 +635,19 @@ function noteMovedOn(lobbies, now) {
     for (const games of [liveGames, companionGames]) {
         for (const g of games.values()) for (const p of g.players) if (p.kind === 'human') note(p.id, g.startTime * 1000);
     }
+    const trusted = companionLobbiesTrusted(now);
     const over = g => {
         const start = g.startTime * 1000;
         const humans = g.players.filter(p => p.kind === 'human');
-        return now - start > LIVE_MAX_MS || (humans.length > 0 && humans.every(p => (since.get(p.id) ?? 0) > start));
+        const confirmed = g.source === 'lobby' && trusted && companionLobbies.has(g.id);
+        if (now - start > (confirmed ? LIVE_MAX_CONFIRMED_MS : LIVE_MAX_MS)) return true;
+        // Still listed by the trusted socket: running, whoever has left (it ends when the socket drops it)
+        if (confirmed || !humans.length) return false;
+        const moved = new Set(Array.isArray(g.movedOn) ? g.movedOn : []);
+        const before = moved.size;
+        for (const p of humans) if ((since.get(p.id) ?? 0) > start) moved.add(p.id);
+        if (moved.size !== before && liveGames.get(g.id) === g) { g.movedOn = [...moved]; saveLiveGamesSoon(); }
+        return humans.every(p => moved.has(p.id));
     };
     for (const [id, g] of liveGames) if (over(g)) endLiveGame(id, Math.floor(now / 1000));
     let endedAny = false;
@@ -626,9 +662,11 @@ function endLiveGame(id, endedAt, found = null) {
     if (!g) return;
     liveGames.delete(id);
     liveChecks.delete(id);
-    const game = { ...g, endedAt, ...(found?.startTime ? { startTime: found.startTime } : {}) };
+    const built = spectateCache.games?.get(id);
+    const game = { ...(built || g), endedAt, ...(found?.startTime ? { startTime: found.startTime } : {}) };
     endedGames.set(id, { game, result: found?.result || null, lookup: null, firstTryAt: 0, lastTryAt: 0, tries: 0 });
     pruneEndedGames();
+    refetchAfterEnd(g, Date.now());
     spectateDirty = true;
     saveLiveGamesSoon();
 }
@@ -694,13 +732,17 @@ setInterval(() => { checkLiveEnds(); }, LIVE_CHECK_GAP_MS).unref();
 const A2C_SOCKET = 'wss://socket.aoe2companion.com/listen?handler=ongoing-matches';
 const A2C_RETRY_MIN_MS = 5000;
 const A2C_RETRY_MAX_MS = 5 * 60 * 1000;
-const A2C_SILENT_MS = 5 * 60 * 1000;
+// 90 s: on 29 Nov 2026 the socket stayed open but sent nothing for ~110 s, then the backlog at once (2 short games were
+// never shown); a new socket starts with the whole list
+const A2C_SILENT_MS = 90 * 1000;
 const A2C_STALE_MS = 10 * 60 * 1000; // its socket down this long: its games are left out of the list (not ended)
 const A2C_FULL_MIN = 50; // a whole list with fewer matchmaking games is a glitch: it ends nothing
-// Its leaderboards as the site's ladders (the console queues as the PC ladders, as before); Quick Play has none
+// Its leaderboards as the site's ladders; Quick Play has none. The console queues have their own ladders, as on Relic
+// (15-18: CO_SOLO_RM, CO_TEAM_RM, CO_SOLO_EW, CO_TEAM_EW) and the source: filed under the PC ones, a console game's
+// "RM Team" showed the console rating (13155740: 957, his PC RM Team being 774).
 const A2C_LADDERS = Object.assign(Object.create(null), {
-    rm_1v1: '3', rm_1v1_console: '3', rm_team: '4', rm_team_console: '4', ew_1v1: '13', ew_1v1_console: '13',
-    ew_team: '14', ew_team_console: '14', dm_1v1: '1', dm_team: '2'
+    rm_1v1: '3', rm_1v1_console: '15', rm_team: '4', rm_team_console: '16', ew_1v1: '13', ew_1v1_console: '17',
+    ew_team: '14', ew_team_console: '18', dm_1v1: '1', dm_team: '2'
 });
 const A2C_CIV_FIXES = Object.assign(Object.create(null), { Maya: 'Mayans', Inca: 'Incas', Indians: 'Hindustanis' });
 const companionGames = new Map(); // match id -> game
@@ -730,12 +772,14 @@ function companionGame(m) {
         const civName = a2cText(p.civName);
         const civ = civName ? (A2C_CIV_FIXES[civName] || civName) : 'Unknown civ';
         if (p.status === 'ai' || !isProfileId(p.profileId)) return { id: 0, name: 'AI', kind: 'ai', team, color, civ, rating: null, ratings: {} };
+        // Its rating and best are the ladder's (equal to Relic's for 194 of 194 players checked); its games and wins are
+        // not: they count every ladder together (768052: 9,262 games in an RM 1v1 game, 9,263 in his next, EW, game; Relic
+        // RM 1v1: 962), and it has no streak. Those come from Relic's profile (withEveryLadder).
         const ratings = {}, stats = {};
         const rating = num(p.rating);
         if (ladder && Number.isFinite(rating)) {
-            const games = num(p.games), wins = num(p.wins);
             ratings[ladder] = rating;
-            stats[ladder] = { games, wins, winp: games ? Math.round(100 * (wins || 0) / games) : null, streak: null, highest: num(p.maxRating) };
+            stats[ladder] = { games: null, wins: null, winp: null, streak: null, highest: num(p.maxRating) };
         }
         const player = {
             id: p.profileId, name: str(p.name) || `Player ${p.profileId}`, kind: 'human', team, color, civ,
@@ -771,13 +815,16 @@ function companionGame(m) {
     };
 }
 
-// Not saved to live_games.json here: those ends come every few seconds (saveLiveGames keeps only what can't be rebuilt)
+// Not saved to live_games.json here: those ends come every few seconds (saveLiveGames keeps only what can't be rebuilt).
+// The game is kept as last built (every ladder, players' current names), else as its socket sent it.
 function endCompanionGame(id, now) {
     const g = companionGames.get(id);
     if (!g) return;
     companionGames.delete(id);
-    endedGames.set(id, { game: { ...g, endedAt: Math.floor(now / 1000) }, result: null, lookup: null, firstTryAt: 0, lastTryAt: 0, tries: 0 });
+    const built = spectateCache.games?.get(id);
+    endedGames.set(id, { game: { ...(built || g), endedAt: Math.floor(now / 1000) }, result: null, lookup: null, firstTryAt: 0, lastTryAt: 0, tries: 0 });
     pruneEndedGames();
+    refetchAfterEnd(g, now);
 }
 
 // One socket message: an array of { type, data } events. The first message on a socket is the whole list: games kept
@@ -787,24 +834,35 @@ function applyCompanionMessage(text, whole) {
     try { events = JSON.parse(text); } catch (e) { return !whole; }
     if (!Array.isArray(events)) events = [events];
     const now = Date.now();
-    const listed = whole ? new Set() : null;
+    const listed = whole ? new Set() : null, listedLobbies = whole ? new Set() : null;
     for (const ev of events) {
         const type = ev?.type, data = ev?.data;
         if (type === 'matchAdded' || type === 'matchUpdated' || type === 'matchChanged') {
+            if (data && typeof data === 'object' && data.name !== 'AUTOMATCH') {
+                const id = noteCompanionLobby(data, now);
+                if (id) listedLobbies?.add(id);
+                continue;
+            }
             const g = companionGame(data);
             if (!g) continue;
             listed?.add(g.id);
             endedGames.delete(g.id); // listed again: live again
+            if (!whole && !companionGames.has(g.id)) spectateFillSoon();
             companionGames.set(g.id, g);
         } else if (type === 'matchRemoved' || type === 'matchFinished' || type === 'matchEnded') {
             const id = num(typeof data === 'object' && data ? data.matchId : data);
-            if (Number.isSafeInteger(id)) endCompanionGame(id, now);
+            if (!Number.isSafeInteger(id)) continue;
+            endCompanionGame(id, now);
+            noteCompanionLobbyGone(id, now);
         }
     }
     spectateDirty = true;
     if (!listed) return true;
     if (listed.size < A2C_FULL_MIN) return false;
     for (const id of [...companionGames.keys()]) if (!listed.has(id)) endCompanionGame(id, now);
+    // Its lobby games: trusted to end ours only when the list holds enough of them (a list missing them would end all)
+    a2cLobbyListSize = listedLobbies.size;
+    for (const id of [...companionLobbies.keys()]) if (!listedLobbies.has(id)) companionLobbies.delete(id);
     return true;
 }
 
@@ -861,11 +919,151 @@ function companionClosed(ws, reason) {
 }
 
 setInterval(() => {
-    if (a2cSocket && Date.now() - Math.max(a2cLastAt, a2cOpenedAt) > A2C_SILENT_MS) companionClosed(a2cSocket, 'silent for 5 minutes');
-}, 30000).unref();
+    if (a2cSocket && Date.now() - Math.max(a2cLastAt, a2cOpenedAt) > A2C_SILENT_MS) companionClosed(a2cSocket, 'silent for 90 s');
+}, 15000).unref();
 
 function companionUsable() {
     return !a2cDownSince || Date.now() - a2cDownSince <= A2C_STALE_MS;
+}
+
+// --- Spectate: lobby games confirmed and ended by the same socket ------------------------------------------------------
+// The socket also lists the games started from lobbies (name: the lobby's title, not AUTOMATCH). On 29 Nov 2026 its list
+// matched the source's custom games 101 of 101, adding each within -8 to +2 s of the source and removing each within -9
+// to +2 s. Our own launch detection missed about 22% of launches (a lobby shows its launch picks for less time than our
+// read gap: 5 of 24 in 8 minutes) and kept finished games listed up to LIVE_MAX_MS (most get no match history entry, and
+// their players don't all show up elsewhere): 45 games we listed were on neither list. So, while its lobby list can be
+// trusted (companionLobbiesTrusted: the socket sending, and its last whole list holding A2C_LOBBIES_MIN lobby games):
+// - a lobby game it lists that we missed is added, from the lobby as last built if it left our list in the last
+//   GONE_KEEP_MS (its settings, ratings and spectator delay), else from the socket's own data;
+// - a lobby game it stops listing ends; one it hasn't listed CONFIRM_MS after its start is ended without a result (kept,
+//   so a late listing brings it back);
+// - a game it still lists stays past LIVE_MAX_MS, up to LIVE_MAX_CONFIRMED_MS (the source listed one at 6.1 h).
+const companionLobbies = new Map(); // match id -> its last record (not AUTOMATCH, with a human)
+let a2cLobbyAddedAt = 0; // when the socket last listed a lobby game new to it
+let a2cLobbyListSize = 0; // lobby games in its last whole list
+const A2C_LOBBIES_MIN = 40;
+const A2C_FLOWING_MS = 60000; // the socket sends several times a minute; quieter than this, it may be stuck
+const CONFIRM_MS = 5 * 60 * 1000;
+const GONE_KEEP_MS = 2 * 60 * 1000;
+const LIVE_MAX_CONFIRMED_MS = 12 * 60 * 60 * 1000;
+const goneLobbies = new Map(); // lobby id -> { lobby, m, at }: left our list without a launching reading
+let lastBuiltLobbies = new Map(); // lobby id -> the lobby as last built
+
+function companionLobbiesTrusted(now) {
+    return companionListCurrent() && now - a2cLastAt < A2C_FLOWING_MS && a2cLobbyListSize >= A2C_LOBBIES_MIN && now - a2cLobbyAddedAt < CONFIRM_MS;
+}
+
+// A game from the socket's record of a lobby game, with the lobby as last built when known (title, settings, players'
+// names and ratings, and m: Relic's lobby record, for the spectator delay). Teams 1-4 as they are (5 and up: no team),
+// colours 1-8, civs by name; closed slots skipped.
+function gameFromCompanionLobby(data, lobby, m, now) {
+    const id = num(data.matchId);
+    const lobbyPlayers = new Map((lobby?.players || []).map(p => [p.id, p]));
+    const players = [];
+    for (const p of data.players) {
+        if (!p || typeof p !== 'object' || p.status === 'closed') continue;
+        const team = Number.isInteger(p.team) && p.team >= 1 && p.team <= 4 ? p.team : null;
+        const color = Number.isInteger(p.color) && p.color >= 1 && p.color <= 8 ? p.color : null;
+        const civName = a2cText(p.civName);
+        const civ = civName ? (A2C_CIV_FIXES[civName] || civName) : null;
+        if (p.status === 'ai' || !isProfileId(p.profileId)) {
+            players.push({ id: 0, name: 'AI', kind: 'ai', team, color, civ, rating: null, ratings: {} });
+            continue;
+        }
+        const lp = lobbyPlayers.get(p.profileId), cached = profileCache.get(p.profileId);
+        const ratings = {}, stats = {};
+        for (const [ladder, st] of Object.entries(lp?.allStats || lobbyPlayerStats(p.profileId, null) || {})) {
+            if (!st || !Number.isFinite(st.rating)) continue;
+            ratings[ladder] = st.rating;
+            stats[ladder] = { games: num(st.games), wins: num(st.wins), winp: num(st.winp), streak: num(st.streak), highest: num(st.highest) };
+        }
+        const player = {
+            id: p.profileId, name: lp?.name || relicAlias(cached) || str(p.name) || `Player ${p.profileId}`, kind: 'human',
+            team, color, civ, country: cached?.country || countryCode(p.country), rating: null, ratings, stats
+        };
+        const steamProfile = lp?.steamProfile || cached?.steamProfile;
+        if (steamProfile) player.steamProfile = steamProfile;
+        players.push(player);
+    }
+    if (!players.some(p => p.kind === 'human')) return null;
+    const started = typeof data.started === 'string' ? Date.parse(data.started) : NaN;
+    const map = lobby?.map || a2cText(data.mapName) || 'Unknown Map';
+    const matchType = lobby ? (lobby.matchType ?? null) : a2cText(data.gameModeName);
+    const ladder = ladderFor(matchType, map, players.length === 2 ? 2 : 8);
+    for (const p of players) if (p.kind === 'human') p.rating = p.ratings[ladder] ?? null;
+    return {
+        id,
+        title: lobby?.title || a2cText(data.name) || 'Age of Empires II Game',
+        isRanked: false,
+        isQuickPlay: false,
+        map,
+        matchType,
+        mapSize: lobby ? (lobby.mapSize ?? null) : (a2cText(data.mapSizeName)?.replace(/\s*\[\d+\]$/, '') || null),
+        speed: lobby ? (lobby.speed ?? null) : a2cText(data.speedName),
+        population: num(lobby ? lobby.population : data.population) || null,
+        server: lobby?.server || regionName(str(data.server)),
+        modInfo: lobby?.modInfo || (data.mod === true && a2cText(data.modDataset) ? a2cText(data.modDataset).replace(/^\d+-/, '') : 'No Mods'),
+        startTime: Number.isFinite(started) ? Math.floor(started / 1000) : Math.floor(now / 1000),
+        observerDelay: m ? Math.max(0, Math.round(num(m.observerdelay, 0) / 60)) : null, // not in the socket's record
+        observers: null,
+        ladder,
+        civsHidden: false,
+        record: null,
+        endedAt: null,
+        source: 'lobby',
+        confirmedAt: now,
+        players
+    };
+}
+
+// The socket lists a lobby game (data): confirm ours, or add one we missed, or bring back one ended without a result.
+// leftList: called as its lobby leaves our list (pollRelic still holds it in activeMatches then).
+function noteCompanionLobby(data, now, leftList = false) {
+    const id = num(data?.matchId);
+    if (!Number.isSafeInteger(id) || id <= 0 || !Array.isArray(data.players)) return null;
+    if (!data.players.some(p => p && p.status !== 'ai' && p.status !== 'closed' && isProfileId(p.profileId))) return null;
+    if (!companionLobbies.has(id)) a2cLobbyAddedAt = now;
+    companionLobbies.set(id, data);
+    const live = liveGames.get(id);
+    if (live) {
+        if (!live.confirmedAt) { live.confirmedAt = now; saveLiveGamesSoon(); }
+        return id;
+    }
+    if (!leftList && activeMatches.has(id)) return id; // still in our lobby list: a game once it leaves it (noteLobbyGone)
+    const ended = endedGames.get(id);
+    if (ended && (ended.game.source !== 'lobby' || ended.result)) return id; // over for good
+    let game;
+    if (ended) {
+        game = { ...ended.game, endedAt: null, confirmedAt: now, movedOn: [] };
+        endedGames.delete(id);
+    } else {
+        const gone = goneLobbies.get(id);
+        game = gameFromCompanionLobby(data, gone?.lobby || null, gone?.m || null, now);
+        goneLobbies.delete(id);
+    }
+    if (!game || now - game.startTime * 1000 > LIVE_MAX_CONFIRMED_MS) return id;
+    liveGames.set(id, game);
+    spectateDirty = true;
+    spectateFillSoon();
+    saveLiveGamesSoon();
+    return id;
+}
+
+// The socket stopped listing a lobby game: it has ended (if the socket is to be trusted)
+function noteCompanionLobbyGone(id, now) {
+    if (!companionLobbies.delete(id)) return;
+    if (liveGames.has(id) && companionLobbiesTrusted(now)) endLiveGame(id, Math.floor(now / 1000));
+}
+
+// Called with each lobby list built: ends the lobby games the trusted socket doesn't list (confirmed ones it dropped,
+// and launches it never confirmed within CONFIRM_MS), and forgets lobbies gone too long ago
+function checkLobbyGamesAgainstCompanion(now) {
+    for (const [id, gone] of goneLobbies) if (now - gone.at > GONE_KEEP_MS) goneLobbies.delete(id);
+    if (!companionLobbiesTrusted(now)) return;
+    for (const [id, g] of liveGames) {
+        if (g.source !== 'lobby' || companionLobbies.has(id)) continue;
+        if (g.confirmedAt || now - g.startTime * 1000 > CONFIRM_MS) endLiveGame(id, Math.floor(now / 1000));
+    }
 }
 
 // --- Spectate: the list, and keeping it across restarts -----------------------------------------------------------------
@@ -877,59 +1075,129 @@ function companionUsable() {
 const SPECTATE_BUILD_MS = 2000;
 const SPECTATE_REBUILD_MS = 30000;
 
-// Every ladder for every player, as aoe2lobby.com had them: the ranked ladders (DM, RM and EW, 1v1 and team) from the
-// game's public profile stats (fetchProfilesBatch, profileCache: rating, wins, losses, streak, highest, the numbers
-// aoe2lobby.com showed), and Unranked, which the game's public API doesn't have, from the same lookup as the lobby list
-// (unrankedCache). A ladder the game itself carries keeps its own numbers when they have as many games or more (newer).
-// Players not known yet are looked up in the background, SPECTATE_ASK_MAX at a time every SPECTATE_ASK_MS, so the ~3,000
-// players of a full list are known within a few minutes without a burst of requests; their games show the rest once in.
+// Every ladder for every player, as the source has them: the ranked ladders (DM, RM and EW 1v1 and team, console, Return
+// of Rome, RBW) from the game's public profile stats (fetchProfilesBatch, profileCache: rating, wins, losses, streak,
+// highest, the source's numbers exactly), and Unranked, which the game's public API doesn't have, from the same lookup as
+// the lobby list (unrankedCache). A game's own ladder keeps the game's rating unless Relic was read after the game started
+// (mergeRelicLadder); Relic's counts fill it when its rating agrees. On 29 Nov 2026 our ratings matched Relic in 303 of
+// 331 differing rows: the source is often one result behind.
+// The players are looked up in the background, whether or not anyone is viewing (spectateFill, every SPECTATE_ASK_MS, at
+// most SPECTATE_ASK_MAX of each kind, newest games first): those not known, those read before their game started (once
+// per game), and those whose earlier game ended while they play this one (relicRefetchAt: Relic adds a result reported
+// late to the profile, which the game's own rating doesn't show).
 const SPECTATE_UNRANKED_REFRESH_MS = 60 * 60 * 1000; // a player in a game: their Unranked rating can't change meanwhile
 const SPECTATE_ASK_MS = 10000;
 const SPECTATE_ASK_MAX = 200;
-let spectateAskedAt = 0;
-function withEveryLadder(p, game, now, needRelic, needUnranked) {
+const SPECTATE_REFETCH_AFTER_END_MS = 45000; // a game's end reaches Relic's profiles within seconds; a margin
+const relicRefetchAt = new Map(); // profile id -> when (ms) to read their profile again, if it was read before then
+let spectateFillBusy = false, spectateFillTimer = null;
+
+// A player's current in-game name, from their Relic profile ('Unknown' is the placeholder for a profile with no data)
+function relicAlias(cached) {
+    return cached && typeof cached.alias === 'string' && cached.alias && cached.alias !== 'Unknown' ? cached.alias : null;
+}
+
+// One ladder of Relic's profile (s) into a player's ratings and stats. relicNewer: the profile was read after the game
+// started, so it is at least as new as the game's own rating. Otherwise a ladder the game carries keeps the game's
+// rating, with Relic's counts only while Relic's rating is the same (else they predate the player's last result).
+function mergeRelicLadder(ratings, stats, ladder, s, relicNewer) {
+    if (!s || !Number.isFinite(s.rating)) return;
+    const r = { games: num(s.games), wins: num(s.wins), winp: num(s.winp), streak: num(s.streak), highest: num(s.highest) };
+    if (!Number.isFinite(ratings[ladder]) || relicNewer) {
+        ratings[ladder] = s.rating;
+        stats[ladder] = r;
+    } else if (s.rating === ratings[ladder]) {
+        stats[ladder] = { ...r, highest: r.highest ?? stats[ladder]?.highest ?? null };
+    }
+}
+
+// Unranked (one source, the cache refreshed): the cache's record unless the game's own copy has more games
+function mergeUnranked(ratings, stats, s) {
+    if (!s || !Number.isFinite(s.rating)) return;
+    if (Number.isFinite(ratings['0']) && (stats['0']?.games ?? -1) > (num(s.games) ?? 0)) return;
+    ratings['0'] = s.rating;
+    stats['0'] = { games: num(s.games), wins: num(s.wins), winp: num(s.winp), streak: num(s.streak), highest: num(s.highest) };
+}
+
+// When a game's start says its players' cached profiles are older than it (ms; 0 when the start isn't known)
+function gameStartMs(game, now) {
+    return game.startTime > 0 ? Math.min(game.startTime * 1000, now) : 0;
+}
+
+function withEveryLadder(p, game, now) {
     if (p.kind !== 'human' || !isProfileId(p.id)) return p;
     const cached = profileCache.get(p.id), unranked = unrankedCache.get(p.id);
-    if (cached) cached.lastSeen = now; else if (!pendingProfileIds.has(p.id)) needRelic.add(p.id);
-    if (cached && now - cached.fetchedAt > PROFILE_REFRESH_MS && !pendingProfileIds.has(p.id)) needRelic.add(p.id);
-    if (unranked) unranked.lastSeen = now;
-    if ((!unranked || now - unranked.fetchedAt > SPECTATE_UNRANKED_REFRESH_MS) && unrankedIdle(p.id) &&
-        !(now - (unrankedFailedAt.get(p.id) ?? -Infinity) < PROFILE_RETRY_MS)) needUnranked.add(p.id);
+    const relicNewer = !!cached && game.startTime > 0 && cached.fetchedAt >= gameStartMs(game, now);
     const ratings = { ...(p.ratings || {}) }, stats = { ...(p.stats || {}) };
-    const add = (ladder, s) => {
-        if (!s || !Number.isFinite(s.rating)) return;
-        if (Number.isFinite(ratings[ladder]) && (stats[ladder]?.games ?? -1) >= (num(s.games) ?? 0)) return;
-        ratings[ladder] = s.rating;
-        stats[ladder] = { games: num(s.games), wins: num(s.wins), winp: num(s.winp), streak: num(s.streak), highest: num(s.highest) };
-    };
-    for (const ladder of RELIC_LADDERS) add(ladder, cached?.stats?.[ladder]);
-    add('0', unranked?.stats);
+    for (const ladder of RELIC_LADDERS) mergeRelicLadder(ratings, stats, ladder, cached?.stats?.[ladder], relicNewer);
+    mergeUnranked(ratings, stats, unranked?.stats);
+    const alias = relicAlias(cached);
     const steam = !p.steamProfile && cached?.steamProfile ? { steamProfile: cached.steamProfile } : {};
     const country = !p.country && cached?.country ? { country: cached.country } : {};
-    return { ...p, ...steam, ...country, ratings, stats, rating: game.ladder !== null ? (ratings[game.ladder] ?? null) : null };
+    return { ...p, ...(alias ? { name: alias } : {}), ...steam, ...country, ratings, stats, rating: game.ladder !== null ? (ratings[game.ladder] ?? null) : null };
 }
 
-// Looks up the players withEveryLadder found missing (at most SPECTATE_ASK_MAX of each kind every SPECTATE_ASK_MS); the
-// list is built again when the answers are in
-function askSpectateRatings(needRelic, needUnranked, now) {
-    if (now - spectateAskedAt < SPECTATE_ASK_MS || (!needRelic.size && !needUnranked.size)) return;
-    spectateAskedAt = now;
-    const relic = [...needRelic].slice(0, SPECTATE_ASK_MAX);
-    if (relic.length) fetchProfilesBatch(relic).then(() => { spectateDirty = true; }, e => console.error('Spectate ratings:', e.message));
-    const unranked = [...needUnranked].slice(0, SPECTATE_ASK_MAX);
-    if (unranked.length) askUnranked(unranked);
-}
-
-// Each source's games only while that source is current: the lobby games while Relic's list is read (without it nothing
-// ends them), the matchmaking ones while their socket is usable
-function buildSpectateCache(now) {
+// The games the list shows: each source's only while that source is current (the lobby games while Relic's list is read,
+// as without it nothing ends them; the matchmaking ones while their socket is usable), newest first
+function spectateSourceGames(now) {
     const sourceGames = now - relicOkAt <= SPECTATE_STALE_MS ? [...liveGames.values()] : [];
     if (companionUsable()) for (const g of companionGames.values()) if (!liveGames.has(g.id)) sourceGames.push(g);
-    // Newest first, so the players of the games that just started are looked up first
-    sourceGames.sort((a, b) => b.startTime - a.startTime);
-    const needRelic = new Set(), needUnranked = new Set();
-    const games = sourceGames.map(g => ({ ...g, players: g.players.map(p => withEveryLadder(p, g, now, needRelic, needUnranked)) }));
-    askSpectateRatings(needRelic, needUnranked, now);
+    return sourceGames.sort((a, b) => b.startTime - a.startTime);
+}
+
+// Is a listed player's Relic profile due a read? Not known, over PROFILE_REFRESH_MS old, read before this game started,
+// or before a refetch asked for when an earlier game of theirs ended
+function relicDue(id, cached, game, now) {
+    if (pendingProfileIds.has(id) || now - (profileFailedAt.get(id) ?? -Infinity) < PROFILE_RETRY_MS) return false;
+    if (!cached || now - cached.fetchedAt > PROFILE_REFRESH_MS) return true;
+    if (game.startTime > 0 && cached.fetchedAt < gameStartMs(game, now)) return true;
+    const at = relicRefetchAt.get(id);
+    return at !== undefined && at <= now && cached.fetchedAt < at;
+}
+
+// Asks a re-read of a finished game's players' profiles shortly after it ended, for those listed in another game
+function refetchAfterEnd(g, now) {
+    for (const p of g.players || []) if (p.kind === 'human' && isProfileId(p.id)) relicRefetchAt.set(p.id, now + SPECTATE_REFETCH_AFTER_END_MS);
+}
+
+// Looks up the listed players' ratings that are due, newest games first; the list is built again when answers are in
+function spectateFill() {
+    const now = Date.now();
+    const relic = new Set(), unranked = new Set();
+    for (const g of spectateSourceGames(now)) {
+        for (const p of g.players) {
+            if (p.kind !== 'human' || !isProfileId(p.id)) continue;
+            const cached = profileCache.get(p.id), u = unrankedCache.get(p.id);
+            if (cached) cached.lastSeen = now;
+            if (u) u.lastSeen = now;
+            if (relic.size < SPECTATE_ASK_MAX && relicDue(p.id, cached, g, now)) relic.add(p.id);
+            if (unranked.size < SPECTATE_ASK_MAX && (!u || now - u.fetchedAt > SPECTATE_UNRANKED_REFRESH_MS) && unrankedIdle(p.id) &&
+                !(now - (unrankedFailedAt.get(p.id) ?? -Infinity) < PROFILE_RETRY_MS)) unranked.add(p.id);
+        }
+    }
+    for (const [id, at] of relicRefetchAt) {
+        const cached = profileCache.get(id);
+        if (now - at > 10 * 60 * 1000 || (cached && cached.fetchedAt >= at)) relicRefetchAt.delete(id);
+    }
+    if (relic.size && !spectateFillBusy) {
+        spectateFillBusy = true;
+        fetchProfilesBatch([...relic])
+            .then(() => { spectateDirty = true; }, e => console.error('Spectate ratings:', e.message))
+            .finally(() => { spectateFillBusy = false; });
+    }
+    if (unranked.size) askUnranked([...unranked]);
+}
+
+// New games' players are looked up within a few seconds rather than at the next round
+function spectateFillSoon() {
+    if (spectateFillTimer) return;
+    spectateFillTimer = setTimeout(() => { spectateFillTimer = null; spectateFill(); }, 3000);
+    spectateFillTimer.unref();
+}
+
+function buildSpectateCache(now) {
+    const sourceGames = spectateSourceGames(now);
+    const games = sourceGames.map(g => ({ ...g, players: g.players.map(p => withEveryLadder(p, g, now)) }));
     const updatedAt = Math.floor(now / 1000);
     const listGames = games.map(({ source, ...g }) => ({ ...g, players: g.players.map(({ country, stats, ...p }) => p) }));
     const indexGames = games.map(g => ({ id: g.id, startTime: g.startTime, map: g.map, players: g.players.filter(p => p.kind === 'human').map(p => p.id) }));
@@ -988,7 +1256,9 @@ function loadLiveGames() {
         const data = JSON.parse(fs.readFileSync(LIVE_GAMES_PATH, 'utf8'));
         const now = Date.now();
         for (const g of Array.isArray(data?.live) ? data.live : []) {
-            if (g && Number.isSafeInteger(g.id) && Array.isArray(g.players) && now - g.startTime * 1000 < LIVE_MAX_MS) liveGames.set(g.id, g);
+            // One the matchmaking socket confirmed may run past LIVE_MAX_MS (its first whole list ends it if it's over)
+            const max = g?.confirmedAt ? LIVE_MAX_CONFIRMED_MS : LIVE_MAX_MS;
+            if (g && Number.isSafeInteger(g.id) && Array.isArray(g.players) && now - g.startTime * 1000 < max) liveGames.set(g.id, g);
         }
         // Kept from a shutdown only if it was recent: an older list would end its games at the wrong time
         if (now - (num(data?.savedAt) ?? 0) < A2C_STALE_MS) {
@@ -1005,6 +1275,49 @@ function loadLiveGames() {
         console.log(`Spectate: ${liveGames.size} lobby and ${companionGames.size} matchmaking live games, and ${endedGames.size} ended, from ${path.basename(LIVE_GAMES_PATH)}`);
     } catch (e) {
         if (e.code !== 'ENOENT') console.error(`Reading ${path.basename(LIVE_GAMES_PATH)} failed:`, e.message);
+    }
+}
+
+// profile_cache.json keeps the players' ratings over a restart: Relic's profiles and the Unranked records of the players
+// seen in the last PROFILE_SAVE_SEEN_MS. Without it every restart left ~2,300 Spectate players with only their game's own
+// ladder for minutes (898 ladders missing 3 minutes after the 29 Nov 2026 restart). Saved every PROFILE_SAVE_EVERY_MS and
+// on shutdown. An entry keeps its read time, so it is refreshed as before (a player starting a game is read again).
+const PROFILE_CACHE_PATH = path.join(__dirname, 'profile_cache.json');
+const PROFILE_SAVE_EVERY_MS = 5 * 60 * 1000;
+const PROFILE_SAVE_SEEN_MS = 3 * 60 * 60 * 1000;
+function saveProfileCache() {
+    const now = Date.now();
+    const profiles = [], unranked = [];
+    for (const [id, c] of profileCache) {
+        if (now - c.fetchedAt < PROFILE_REFRESH_MS && now - (c.lastSeen ?? 0) < PROFILE_SAVE_SEEN_MS) profiles.push([id, c]);
+    }
+    for (const [id, u] of unrankedCache) {
+        // A failed lookup's placeholder isn't kept: it would carry "nothing known" over the restart
+        if (unrankedFailedAt.has(id) && !u.profileAt) continue;
+        if (now - (u.lastSeen ?? 0) < PROFILE_SAVE_SEEN_MS) unranked.push([id, u]);
+    }
+    writeJsonAtomic(PROFILE_CACHE_PATH, { version: 1, savedAt: now, profiles, unranked }, { compact: true });
+}
+// Called once at start, before anything reads the caches
+function loadProfileCache() {
+    try {
+        const data = JSON.parse(fs.readFileSync(PROFILE_CACHE_PATH, 'utf8'));
+        if (data?.version !== 1) return;
+        const now = Date.now();
+        const statsOk = s => s && typeof s === 'object' && !Array.isArray(s);
+        for (const [id, c] of Array.isArray(data.profiles) ? data.profiles : []) {
+            if (isProfileId(id) && c && typeof c === 'object' && Number.isFinite(c.fetchedAt) && now - c.fetchedAt < PROFILE_REFRESH_MS && statsOk(c.stats)) {
+                profileCache.set(id, { ...c, stats: cleanStats(c.stats) || {}, lastSeen: num(c.lastSeen) ?? c.fetchedAt });
+            }
+        }
+        for (const [id, u] of Array.isArray(data.unranked) ? data.unranked : []) {
+            if (isProfileId(id) && u && typeof u === 'object' && Number.isFinite(u.fetchedAt) && (u.stats === null || statsOk(u.stats))) {
+                unrankedCache.set(id, { ...u, lastSeen: num(u.lastSeen) ?? u.fetchedAt });
+            }
+        }
+        console.log(`Ratings: ${profileCache.size} profiles and ${unrankedCache.size} Unranked records from ${path.basename(PROFILE_CACHE_PATH)}`);
+    } catch (e) {
+        if (e.code !== 'ENOENT') console.error(`Reading ${path.basename(PROFILE_CACHE_PATH)} failed:`, e.message);
     }
 }
 
@@ -1227,13 +1540,20 @@ async function serveSpectateList(res, which = 'body') {
 // or kept over PROFILE_REFRESH_MS, is fetched first, ~0.15 s): the country (aoe2lobby.com's feed had robincule in the US,
 // his profile and aoe2insights in India), and the ladders the feed doesn't carry (DM 1v1 and DM Team, or any other it
 // lacks). The feed's own ladders stay: its numbers are newer. A copy: the snapshot's games are shared.
-const RELIC_LADDERS = ['1', '2', '3', '4', '13', '14'];
+const RELIC_LADDERS = ['1', '2', '3', '4', '13', '14', '15', '16', '17', '18', '25', '26', '27', '28'];
 const MATCH_PROFILE_WAIT_MS = 2000;
-async function withRelicProfiles(game) {
+// live: a game in progress, merged as the list does (withEveryLadder's rule), and its players read again when their
+// profile predates its start. An ended game keeps its own ratings: Relic only fills ladders it lacks, and its own
+// ladder's counts while Relic's rating there is the game's (a later read can hold results from after it).
+async function withRelicProfiles(game, live) {
     if (!game) return game;
     const now = Date.now();
+    const startMs = gameStartMs(game, now);
     const humans = game.players.filter(p => p.kind === 'human' && isProfileId(p.id)).map(p => p.id);
-    const missing = humans.filter(pid => { const c = profileCache.get(pid); return !c || now - c.fetchedAt > PROFILE_REFRESH_MS; });
+    const missing = humans.filter(pid => {
+        const c = profileCache.get(pid);
+        return !c || now - c.fetchedAt > PROFILE_REFRESH_MS || (live && startMs > 0 && c.fetchedAt < startMs);
+    });
     if (missing.length) await settleWithin(fetchProfilesBatch(missing).catch(() => { }), MATCH_PROFILE_WAIT_MS);
     return {
         ...game,
@@ -1242,14 +1562,18 @@ async function withRelicProfiles(game) {
             if (!c) return p;
             c.lastSeen = now;
             const stats = { ...(p.stats || {}) }, ratings = { ...(p.ratings || {}) };
+            const relicNewer = live && game.startTime > 0 && c.fetchedAt >= startMs;
             for (const board of RELIC_LADDERS) {
                 const s = c.stats && c.stats[board];
-                if (Object.hasOwn(stats, board) || !s || !Number.isFinite(s.rating)) continue;
-                ratings[board] = s.rating;
-                stats[board] = { games: s.games ?? null, wins: s.wins ?? null, winp: s.winp ?? null, streak: s.streak ?? null, highest: s.highest ?? null };
+                if (!s || !Number.isFinite(s.rating)) continue;
+                if (live) mergeRelicLadder(ratings, stats, board, s, relicNewer);
+                else if (!Object.hasOwn(stats, board)) mergeRelicLadder(ratings, stats, board, s, true);
+                else if (stats[board]?.games === null && s.rating === ratings[board]) mergeRelicLadder(ratings, stats, board, s, false);
             }
+            const alias = relicAlias(c);
             const steam = !p.steamProfile && c.steamProfile ? { steamProfile: c.steamProfile } : {};
-            return { ...p, ...steam, country: c.country || p.country || null, ratings, stats };
+            const rating = live && game.ladder !== null && game.ladder !== undefined ? { rating: ratings[game.ladder] ?? null } : {};
+            return { ...p, ...(alias ? { name: alias } : {}), ...steam, country: c.country || p.country || null, ratings, stats, ...rating };
         })
     };
 }
@@ -1263,7 +1587,7 @@ async function serveSpectateMatch(res, id, byPlayer = false) {
         if (found.ended.lookup) await settleWithin(found.ended.lookup, RESULT_WAIT_MS);
         result = found.ended.result || emptyResult('pending');
     }
-    const game = await withRelicProfiles(found.game);
+    const game = await withRelicProfiles(found.game, found.status === 'live');
     // While the matchmaking games' list isn't current (a restart before its first whole list, or its socket down), a game
     // not live here may still be running: stale, so the page says the live data is unavailable and keeps asking, rather
     // than "not found" (or, for a player, an older ended game as their latest)
@@ -1317,7 +1641,8 @@ function spectatePageText(id, game) {
     else head = `${game.map} ${players.length} player${players.length === 1 ? '' : 's'}`;
     const matchup = sides.map(s => s.map(p => p.rating != null ? `${p.name} (${p.rating})` : p.name).join(', ')).join(' vs ');
     const details = [game.title, game.matchType, game.server && `${game.server} server`].filter(Boolean).join(', ');
-    const delay = game.observerDelay > 0 ? `Spectators watch about ${game.observerDelay} min behind the live game.` : 'Spectators watch the live game without delay.';
+    const delay = game.observerDelay > 0 ? `Spectators watch about ${game.observerDelay} min behind the live game.`
+        : game.observerDelay === 0 ? 'Spectators watch the live game without delay.' : '';
     const description = game.endedAt
         ? `Finished Age of Empires II game on ${game.map}: ${matchup}. ${details}.`
         : `Live Age of Empires II game on ${game.map}: ${matchup}. ${details}. ${delay}`;
@@ -1941,9 +2266,11 @@ function hostFirst(players, hostId) {
     return players;
 }
 
-// The ladders the site shows (the Elo Type filter's options). Relic's profile also has Deathmatch, console and Return
-// of Rome ladders; kept out, the Auto view's most-played fallback (pickStat) can't show one of those ratings unlabelled.
-const SITE_LADDERS = ['0', '3', '4', '13', '14'];
+// The ladders the site shows (the Elo Type filter's options), the ones the source carries: Unranked, DM, RM and EW 1v1
+// and team, the console RM and EW ladders (15-18), Return of Rome 1v1 and team (25, 26) and RBW El Reinado (27, 28).
+// Relic also has Battle Royale (5) and RBW Londinium (29, 30), which the source doesn't send. Auto's most-played fallback
+// picks among AUTO_LADDERS only (pickStat), so it never shows one of the others unlabelled.
+const SITE_LADDERS = ['0', '1', '2', '3', '4', '13', '14', '15', '16', '17', '18', '25', '26', '27', '28'];
 
 // A player's ladders from both sources. Relic's profile has the ranked ladders only (never 0, Unranked), and
 // aoe2lobby.com's set can lack ladders Relic has. Where both have a ladder, the one with more games is the newer
@@ -1984,7 +2311,8 @@ function ratingsFor(id, scrapedPlayers) {
 // still has the record: on 29 Nov 2026 a lobby showed "No games on this ladder" for Jorge Martell94, whose Unranked
 // rating, last played in September, is 1052 after 349 games on the source's profile page, the numbers the other lobby
 // site showed. About half the players the lookup leaves out have such a record. So each player it leaves out is looked up
-// once more on their own profile (gzipped, about 3.5 KB), one at a time, at least UNRANKED_PROFILE_GAP_MS apart, players
+// once more on their own profile (gzipped, a few KB for most, up to ~100 KB), one at a time, at least
+// UNRANKED_PROFILE_GAP_MS apart, players
 // in a lobby before those in games. An inactive record can't change until the player plays Unranked again, and then the
 // lookup has them, so the profile's answer (a record or none) is kept for UNRANKED_PROFILE_KEEP_MS.
 // The source's API allows 16 requests per window of about 10 s per address (X-RateLimit-Limit, -Remaining, and -Reset in
@@ -2041,9 +2369,43 @@ function unrankedIdle(id) {
     return !unrankedWanted.has(id) && !unrankedProfileWanted.has(id);
 }
 
+// The source shows no best (0) for players with fewer than UNRANKED_BEST_MIN_GAMES games (13 of 13 lobby and 280 of 280
+// Spectate players, 29 Nov 2026)
+const UNRANKED_BEST_MIN_GAMES = 10;
 function unrankedStats(p) {
     const games = num(p.games, 0), wins = num(p.wins, 0);
-    return { rating: num(p.rating), games, wins, winp: games > 0 ? Math.round(wins / games * 100) : 0, highest: num(p.maxRating), streak: num(p.streak) };
+    return {
+        rating: num(p.rating), games, wins, winp: games > 0 ? Math.round(wins / games * 100) : 0,
+        highest: games >= UNRANKED_BEST_MIN_GAMES ? num(p.maxRating) : null, streak: num(p.streak)
+    };
+}
+
+// A player's profile (the per-player answer) carries their Unranked rating history, newest first: { date, games,
+// rating }. Its leaderboard entry for an inactive record counts only the games the source recorded itself (1642621: 17
+// against 185 in the history, which is what the source shows; 7 of 7 inactive records checked), so the history's game
+// count wins there, and wins are left unknown (the entry's are of the short count). The best is the highest rating in the
+// history since UNRANKED_BEST_SINCE: that reproduces the source's best for 89 of 106 lobby players and 28 of 28 out of
+// sample, against 25 and 6 for the entry's maxRating, which restarts after a pause.
+const UNRANKED_BEST_SINCE = Date.UTC(2023, 5, 15);
+function unrankedFromProfile(profile) {
+    const entry = Array.isArray(profile?.leaderboards) ? profile.leaderboards.find(l => l && l.leaderboardId === 'unranked') : null;
+    if (!entry || !Number.isFinite(num(entry.rating))) return null;
+    const record = unrankedStats(entry);
+    const history = Array.isArray(profile.ratings) ? profile.ratings.find(r => r && r.leaderboardId === 'unranked')?.ratings : null;
+    if (!Array.isArray(history) || !history.length) return record;
+    let games = null, best = null;
+    for (const h of history) {
+        const g = num(h?.games), r = num(h?.rating), at = Date.parse(h?.date);
+        if (Number.isFinite(g) && (games === null || g > games)) games = g;
+        if (Number.isFinite(r) && at >= UNRANKED_BEST_SINCE && (best === null || r > best)) best = r;
+    }
+    if (entry.active === false && games !== null && games > record.games) {
+        record.games = games;
+        record.wins = null;
+        record.winp = null;
+    }
+    record.highest = record.games >= UNRANKED_BEST_MIN_GAMES ? best : null;
+    return record;
 }
 
 function askUnrankedProfiles(ids) {
@@ -2069,8 +2431,7 @@ async function fetchUnrankedProfiles() {
                 let record = null;
                 try {
                     const p = JSON.parse(await httpsGet(`${COMPANION_API}/profiles/${id}`, COMPANION_GZIP_HEADERS, meta).finally(() => noteCompanionLimit(meta)));
-                    const u = p && Array.isArray(p.leaderboards) ? p.leaderboards.find(l => l && l.leaderboardId === 'unranked') : null;
-                    if (u && Number.isFinite(num(u.rating))) record = unrankedStats(u);
+                    record = unrankedFromProfile(p);
                 } catch (e) {
                     if (meta.status === 429) continue; // still wanted: asked again once the window has passed
                     if (e.message !== 'HTTP 404') throw e; // no such profile: no record
@@ -3411,13 +3772,16 @@ server.listen(API_PORT, HOST, () => {
     console.log(`API Server listening on ${HOST}:${API_PORT}`);
 });
 
-// The Spectate list: the games kept over the restart, Relic's civ names, the lobby list read from now on, and
-// aoe2companion's matchmaking games
+// The Spectate list: the ratings and games kept over the restart, Relic's civ names, the lobby list read from now on,
+// aoe2companion's matchmaking games, and their players' ratings looked up whether or not anyone is viewing
+loadProfileCache();
 loadLiveGames();
 refreshRelicRaces();
 setInterval(refreshRelicRaces, RACES_REFRESH_MS).unref();
 watchLobbies();
 connectCompanion();
+setInterval(spectateFill, SPECTATE_ASK_MS).unref();
+setInterval(saveProfileCache, PROFILE_SAVE_EVERY_MS).unref();
 
 // pm2 stop/reload sends SIGINT: finish in-flight requests, then exit (force it after 8 s). Open lobby streams are ended
 // first (they would hold the server open); their pages reconnect to the new process. The games in progress are saved
@@ -3426,6 +3790,7 @@ function shutdown() {
     for (const res of streamClients.keys()) res.end();
     clearTimeout(lobbyLoopTimer);
     saveLiveGames(true);
+    saveProfileCache();
     try { mapHistoryWriter?.close(); } catch (e) { } // each snapshot is already committed
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 8000).unref();

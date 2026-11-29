@@ -2,6 +2,7 @@
 // open on it now). Plain server-rendered HTML, so search engines read them without running the site's script, and a
 // sitemap listing them. Pure functions: server.js passes the data in.
 const crypto = require('crypto');
+const { AUTO_LADDERS } = require('./map-history');
 
 const SITE_URL = 'https://aoe2lobby.online';
 const SITE_NAME = 'AoE2Lobby.online';
@@ -69,7 +70,9 @@ const mapPath = slug => `/maps/${encodeURIComponent(slug)}`;
 function mainLadder(allStats) {
     let best = null;
     if (allStats && typeof allStats === 'object') {
-        for (const [ladder, s] of Object.entries(allStats)) {
+        // The stored stats also hold DM, console and event ladders; the most played is picked among these five, as Auto does
+        for (const ladder of AUTO_LADDERS) {
+            const s = Object.hasOwn(allStats, ladder) ? allStats[ladder] : null;
             if (s && typeof s === 'object' && Number.isFinite(s.games) && (!best || s.games > best.games)) best = { ladder, ...s };
         }
     }
