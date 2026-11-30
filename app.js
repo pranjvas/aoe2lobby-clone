@@ -285,7 +285,9 @@ function parseRelicLobby(match) {
     let speed = known(match.speed);
     let startingAge = known(match.startingAge);
     let resources = known(match.resources);
-    let treaty = parseInt(match.treaty) || 0;
+    // Minutes, 0 for no treaty; null when neither feed gave one, so the card shows no treaty badge rather than a guess
+    const treatyMinutes = parseInt(match.treaty);
+    let treaty = Number.isFinite(treatyMinutes) && treatyMinutes >= 0 ? treatyMinutes : null;
 
     // Work on copies: the raw feed is parsed again when the Elo Type changes. players[0] is the host (the server puts it first).
     const players = (Array.isArray(match.players) ? match.players : [])
@@ -1074,6 +1076,8 @@ function renderSettingBadges(lobby) {
     let html = '';
     if (lobby.treaty > 0) {
         html += `<span class="badge treaty-badge" title="Treaty Length">&#x1F91D; Treaty ${lobby.treaty} min</span>`;
+    } else if (lobby.treaty === 0) {
+        html += '<span class="badge treaty-badge no-treaty" title="Treaty Length">&#x1F91D; No Treaty</span>';
     }
     if (lobby.startingAge) {
         const custom = lobby.startingAge !== 'Standard' && lobby.startingAge !== 'Dark Age' ? ' custom-setting' : '';

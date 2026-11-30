@@ -877,6 +877,12 @@ select:focus, select:hover {
     color: #60a5fa;
 }
 
+/* No treaty is the usual setting: grey, like a standard age or resources */
+.treaty-badge.no-treaty {
+    background: rgba(139, 148, 158, 0.2);
+    color: #94a3b8;
+}
+
 /* Quick Play matchmaking (not the ranked ladder), and the ladder a match page's ratings come from */
 .quickplay-badge {
     background: rgba(45, 212, 191, 0.18);
