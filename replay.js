@@ -21,6 +21,10 @@ const READ_TIMEOUT_MS = 60000;   // a real file takes under 3 s
 const FOLLOW_POLL_MS = 6000;     // how often a recording being followed is read again
 const FOLLOW_FRESH_MS = 60000;   // a recording written to within this is taken to be running
 const FOLLOW_IDLE_MS = 600000;   // a pause can be long; this long without new data, the game is over
+const LIVE_MAX_RATE = 64;        // live playback never runs faster than the fastest speed on offer
+const SKIP_MS = 10000;           // the skip buttons and arrow keys; Shift with an arrow skips SKIP_LONG_MS
+const SKIP_LONG_MS = 60000;
+const SCRUB_THUMB_PX = 16;       // the timeline thumb's width in Chrome and Firefox, for the time under the pointer
 const OWN_GAME_FRESH_MS = 300000;
 const SHARE_KEY_STORE = 'aoe2RelayKey';
 const SHARE_CHUNK_BYTES = 6 * 1024 * 1024;
@@ -37,9 +41,12 @@ let dataLoading = null;
 let game = null;                  // the parsed replay plus what the viewer derives from it
 let view = null;                  // the built page: elements, map, charts
 let currentLoad = null;           // the file being read: a newer one replaces it
-let follow = null;                // the running game being followed: { handle, size, changedAt, timer, failures, shown }
+// The running game being followed: { handle, size, changedAt, timer, failures, shown, updatedAt, interval }.
+// updatedAt and interval (performance.now() ms) are when the game last moved on and how often it does
+let follow = null;
 let matchFetch = null;            // the download of ?match=<id>, which a file opened meanwhile cancels
-const clockState = { t: 0, playing: false, speed: 8, lastFrame: 0, lastCards: 0, frame: 0 };
+// live: riding the newest moment of a followed game, which plays at the game's own pace rather than at speed
+const clockState = { t: 0, playing: false, live: false, speed: 8, lastFrame: 0, lastCards: 0, frame: 0 };
 
 // ------------------------------------------------------------------ small helpers
 function el(tag, cls, text) {
@@ -455,6 +462,8 @@ function showGame(model) {
     renderAll(true);
     root.querySelector('h2').focus({ preventScroll: true });
     window.scrollTo({ top: 0 });
+    // A game being followed opens live, playing along as it goes
+    if (follow) goLive();
 }
 
 function formatLabel(g) {
@@ -1004,12 +1013,45 @@ function renderCards(t) {
 function buildTimeline() {
     const bar = el('section', 'glass-panel rv-timeline');
     bar.setAttribute('aria-label', 'Playback');
+    const transport = el('div', 'rv-transport');
+    const skip = (text, label, by) => {
+        const b = el('button', 'rv-skip', text);
+        b.type = 'button';
+        b.setAttribute('aria-label', label);
+        b.title = `${label} (${by < 0 ? '←' : '→'}, with Shift ${SKIP_LONG_MS / 60000} minute)`;
+        b.addEventListener('click', e => skipBy(e.shiftKey ? Math.sign(by) * SKIP_LONG_MS : by));
+        return b;
+    };
     const play = el('button', 'rv-play', '▶');
     play.type = 'button';
     play.setAttribute('aria-label', 'Play');
+    play.title = 'Play or pause (Space)';
     play.addEventListener('click', () => (clockState.playing ? stopPlaying() : startPlaying()));
+    transport.append(skip('−10', 'Back 10 seconds', -SKIP_MS), play, skip('+10', 'Forward 10 seconds', SKIP_MS));
     const time = el('div', 'rv-clock');
-    const now = el('span', null, '0:00');
+    // The time is also where a time is typed, to go straight there
+    const now = el('input', 'rv-now');
+    now.type = 'text';
+    now.value = '0:00';
+    now.spellcheck = false;
+    now.autocomplete = 'off';
+    now.setAttribute('inputmode', 'numeric');
+    now.setAttribute('aria-label', 'Game time. Type a time, such as 12:30, and press Enter to go there');
+    now.title = 'Type a time, such as 12:30 or 25 (minutes), and press Enter to go there';
+    now.addEventListener('focus', () => now.select());
+    now.addEventListener('keydown', e => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            const t = parseClock(now.value);
+            if (t === null) { now.classList.add('rv-now-bad'); return; }
+            now.blur();
+            goTo(t);
+        } else if (e.key === 'Escape') {
+            now.blur();
+        }
+    });
+    now.addEventListener('input', () => now.classList.remove('rv-now-bad'));
+    now.addEventListener('blur', () => { now.classList.remove('rv-now-bad'); now.value = clock(clockState.t); });
     const total = el('span', 'rv-clock-total', ` / ${clock(game.duration)}`);
     time.append(now, total);
     const track = el('div', 'rv-track');
@@ -1024,7 +1066,20 @@ function buildTimeline() {
     scrub.setAttribute('aria-label', 'Game time');
     scrub.addEventListener('input', () => seek(Number(scrub.value) * 1000));
     scrub.addEventListener('pointerdown', () => { view.scrubbing = true; });
-    track.append(marks, scrub);
+    // The time under the pointer, before clicking there
+    const tip = el('span', 'rv-scrub-tip');
+    tip.setAttribute('aria-hidden', 'true');
+    tip.hidden = true;
+    scrub.addEventListener('pointermove', e => {
+        const box = scrub.getBoundingClientRect();
+        // The thumb's centre can't reach the ends, so the bar's usable length is a thumb's width short
+        const frac = Math.max(0, Math.min(1, (e.clientX - box.left - SCRUB_THUMB_PX / 2) / Math.max(1, box.width - SCRUB_THUMB_PX)));
+        tip.textContent = clock(frac * Number(scrub.max) * 1000);
+        tip.style.left = `${e.clientX - box.left}px`;
+        tip.hidden = false;
+    });
+    scrub.addEventListener('pointerleave', () => { tip.hidden = true; });
+    track.append(marks, scrub, tip);
     const speed = el('select', 'rv-speed');
     speed.setAttribute('aria-label', 'Playback speed');
     for (const s of SPEEDS) {
@@ -1034,12 +1089,37 @@ function buildTimeline() {
         speed.append(o);
     }
     speed.addEventListener('change', () => { clockState.speed = Number(speed.value); });
-    bar.append(play, time, track, speed);
+    bar.append(transport, time, track, speed);
     Object.assign(view, { play, now, scrub, total, marks });
     drawMarks();
     if (follow) bar.append(buildLiveControls());
+    view.keys = el('p', 'rv-keys', keysHint());
+    bar.append(view.keys);
     return bar;
 }
+
+function keysHint() {
+    return `Keys: Space play or pause · ← → 10 seconds · Shift ← → 1 minute · Home the start · End ${follow ? 'live' : 'the end'} · or type a time into the clock`;
+}
+
+// "12:30" or "1:02:03" (hours), or a plain number of minutes, such as "25" or "7.5"; null if it isn't a time
+function parseClock(text) {
+    const s = String(text).trim();
+    if (/^\d{1,4}([.,]\d+)?$/.test(s)) return Math.round(Number(s.replace(',', '.')) * 60000);
+    const m = /^(?:(\d{1,3}):)?(\d{1,3}):(\d{1,2})$/.exec(s);
+    if (!m) return null;
+    const [h, min, sec] = [Number(m[1] || 0), Number(m[2]), Number(m[3])];
+    if (sec > 59 || (m[1] && min > 59)) return null;
+    return ((h * 60 + min) * 60 + sec) * 1000;
+}
+
+// Somewhere else in the game: at or past the newest moment of a followed game is live
+function goTo(t) {
+    if (follow && t >= game.duration) { goLive(); return; }
+    seek(t);
+}
+
+function skipBy(ms) { if (game) goTo(clockState.t + ms); }
 
 // The age-ups and resignations on the timeline, placed against the game's length so far
 function drawMarks() {
@@ -1065,7 +1145,11 @@ function drawMarks() {
 
 function buildLiveControls() {
     const row = el('div', 'rv-live');
-    const badge = el('span', 'rv-live-badge', 'LIVE');
+    // LIVE while riding the newest moment; anywhere else it's the button back there
+    const badge = el('button', 'rv-live-badge', 'LIVE');
+    badge.type = 'button';
+    badge.title = 'Go to the newest moment and play along (End)';
+    badge.addEventListener('click', goLive);
     const note = el('span', 'rv-live-note');
     note.setAttribute('role', 'status');
     const button = (text, act) => {
@@ -1076,7 +1160,6 @@ function buildLiveControls() {
     };
     row.append(badge, note);
     button('From the start', () => { seek(0); startPlaying(); });
-    button('Go live', () => { stopPlaying(); seek(game.duration); });
     if (!follow.remote) button('Share on the site', startSharing);
     button('Stop following', () => endFollowing('Stopped following. The game is shown up to here.'));
     const share = el('span', 'rv-live-share');
@@ -1086,31 +1169,48 @@ function buildLiveControls() {
     return row;
 }
 
-// Where the playback is against the newest moment read
+// Where the playback is against the newest moment read. The text only changes when what it says does, as
+// the note is read out by screen readers
 function renderLive(t) {
     if (!follow || !view.liveNote) return;
+    const live = clockState.live;
     const behind = game.duration - t;
-    const live = behind < 1000;
-    view.liveBadge.classList.toggle('rv-live-behind', !live);
-    view.liveBadge.textContent = live ? 'LIVE' : 'REPLAY';
     const here = follow.remote ? 'Following the game, at least 2 minutes behind it' : 'Following the game as it is recorded';
-    view.liveNote.textContent = live ? here : `${clock(behind)} behind the newest moment`;
+    const text = live ? here : behind < 1000 ? 'Paused at the newest moment' : `${clock(behind)} behind the newest moment`;
+    if (view.liveNote.textContent !== text) view.liveNote.textContent = text;
+    const badge = live ? 'LIVE' : 'Go live';
+    if (view.liveBadge.textContent === badge) return;
+    view.liveBadge.textContent = badge;
+    view.liveBadge.classList.toggle('rv-live-behind', !live);
+    view.liveBadge.setAttribute('aria-label', live ? 'Live: playing along with the game' : 'Go live: to the newest moment, playing along');
+}
+
+// To the newest moment of a followed game, playing along with it as it's read
+function goLive() {
+    if (!game || !follow) return;
+    clockState.t = game.duration;
+    startPlaying();
 }
 
 function startPlaying() {
     if (!game) return;
-    // Play at the end of a replay starts it again; at the live edge there's just nothing to play yet
-    if (clockState.t >= game.duration && !follow) clockState.t = 0;
+    if (clockState.t >= game.duration) {
+        // At the newest moment of a followed game, playing waits for the game; at a replay's end it starts again
+        if (follow) clockState.live = true;
+        else clockState.t = 0;
+    }
     clockState.playing = true;
     clockState.lastFrame = performance.now();
     view.play.textContent = '❚❚';
     view.play.setAttribute('aria-label', 'Pause');
     cancelAnimationFrame(clockState.frame);
     clockState.frame = requestAnimationFrame(tick);
+    renderLive(clockState.t);
 }
 
 function stopPlaying() {
     clockState.playing = false;
+    clockState.live = false;
     cancelAnimationFrame(clockState.frame);
     if (view && view.play) {
         view.play.textContent = '▶';
@@ -1121,15 +1221,29 @@ function stopPlaying() {
 
 function tick(now) {
     if (!clockState.playing) return;
-    const dt = Math.min(250, now - clockState.lastFrame);
+    const elapsed = Math.max(0, now - clockState.lastFrame);
     clockState.lastFrame = now;
-    clockState.t = Math.min(game.duration, clockState.t + dt * clockState.speed);
+    if (clockState.live && follow) {
+        // The newest moment moves on in steps, at each read of the recording. Live plays what's left up to it so it
+        // runs out about when the next step is due: the game's own pace, smooth, a step behind the newest moment.
+        // Slow or paused frames don't hold it back, as it can't pass the newest moment anyway
+        const behind = game.duration - clockState.t;
+        const left = Math.max(500, (follow.updatedAt || now) + (follow.interval || FOLLOW_POLL_MS) - now);
+        clockState.t = Math.min(game.duration, clockState.t + elapsed * Math.min(LIVE_MAX_RATE, behind / left));
+    } else {
+        // A replay at a speed: a long gap between frames (a hidden tab) doesn't leap ahead
+        clockState.t = Math.min(game.duration, clockState.t + Math.min(250, elapsed) * clockState.speed);
+        // Playing a followed game up to its newest moment goes live there, rather than stopping
+        if (follow && clockState.t >= game.duration) clockState.live = true;
+    }
     renderAll(false);
-    if (clockState.t >= game.duration) { stopPlaying(); return; }
+    if (clockState.t >= game.duration && !follow) { stopPlaying(); return; }
     clockState.frame = requestAnimationFrame(tick);
 }
 
+// Anywhere else is no longer live; playing carries on from there at the chosen speed
 function seek(t) {
+    clockState.live = false;
     clockState.t = Math.max(0, Math.min(game.duration, t));
     renderAll(true);
 }
@@ -1138,7 +1252,8 @@ function seek(t) {
 function renderAll(force) {
     if (!game || !view) return;
     const t = clockState.t;
-    view.now.textContent = clock(t);
+    // Not while a time is being typed there
+    if (document.activeElement !== view.now) view.now.value = clock(t);
     renderLive(t);
     // A held thumb stays under the pointer
     if (!view.scrubbing || !clockState.playing) view.scrub.value = String(Math.floor(t / 1000));
@@ -1651,9 +1766,21 @@ function buildMarketTab(panel) {
 document.addEventListener('keydown', e => {
     if (!game || $('rvView').hidden) return;
     const tag = (e.target && e.target.tagName) || '';
-    // The timeline's thumb has focus after a click, and Space there should still play
-    if (e.target !== view.scrub && (/^(INPUT|SELECT|TEXTAREA|BUTTON|SUMMARY)$/.test(tag) || e.target.isContentEditable)) return;
-    if (e.key === ' ') { e.preventDefault(); clockState.playing ? stopPlaying() : startPlaying(); }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    // The timeline's thumb has focus after a click, and Space there should still play. Its own arrow keys step a
+    // second at a time, which is left to it
+    const onScrub = e.target === view.scrub;
+    if (!onScrub && (/^(INPUT|SELECT|TEXTAREA|BUTTON|SUMMARY)$/.test(tag) || e.target.isContentEditable)) return;
+    const act = {
+        ' ': () => (clockState.playing ? stopPlaying() : startPlaying()),
+        ArrowLeft: onScrub ? null : () => skipBy(-(e.shiftKey ? SKIP_LONG_MS : SKIP_MS)),
+        ArrowRight: onScrub ? null : () => skipBy(e.shiftKey ? SKIP_LONG_MS : SKIP_MS),
+        Home: () => seek(0),
+        End: () => (follow ? goLive() : seek(game.duration))
+    }[e.key];
+    if (!act) return;
+    e.preventDefault();
+    act();
 });
 
 // ------------------------------------------------------------------ following a game in progress
@@ -1692,7 +1819,7 @@ async function startFollowing(dir) {
             status('Nothing is being recorded in that folder right now. Start watching a game in Age of Empires II, then try again.', true);
             return;
         }
-        follow = { handle: found.handle, size: -1, changedAt: Date.now(), timer: 0, failures: 0 };
+        follow = { handle: found.handle, size: -1, changedAt: Date.now(), timer: 0, failures: 0, updatedAt: 0, interval: FOLLOW_POLL_MS };
         followStep();
     } catch (e) {
         status('That folder couldn\'t be read.', true);
@@ -1740,6 +1867,10 @@ async function followStep() {
             return;
         }
         if (model.file.watched === null) { status('Waiting for the game to start…'); return; }
+        // How often the game moves on, which live playback paces itself by
+        const at = performance.now();
+        if (mine.updatedAt) mine.interval = Math.min(60000, Math.max(1000, 0.6 * mine.interval + 0.4 * (at - mine.updatedAt)));
+        mine.updatedAt = at;
         if (mine.shown) updateGame(model);
         else { mine.shown = true; showGame(model); status(''); }
         if (unsent) await sendShare(mine, unsent, model.file.complete);
@@ -1786,7 +1917,7 @@ async function startWatching(id) {
     stopFollowing();
     status('Looking for the game…');
     await loadGameData();
-    follow = { handle: sharedRecording(id), size: -1, changedAt: Date.now(), timer: 0, failures: 0, remote: true };
+    follow = { handle: sharedRecording(id), size: -1, changedAt: Date.now(), timer: 0, failures: 0, updatedAt: 0, interval: FOLLOW_POLL_MS, remote: true };
     followStep();
 }
 
@@ -1866,11 +1997,11 @@ async function sendShare(mine, unsent, ended) {
     }
 }
 
-// New figures, with the view as it is: the same tab, map position and playback
+// New figures, with the view as it is: the same tab, map position and playback. Live playback carries on into
+// the new part by itself; paused stays paused where it is
 function updateGame(model) {
-    const atEdge = clockState.t >= game.duration - 1000;
     game = derive(model);
-    if (atEdge) clockState.t = game.duration;
+    clockState.t = Math.min(clockState.t, game.duration);
     view.scrub.max = String(Math.ceil(game.duration / 1000));
     view.total.textContent = ` / ${clock(game.duration)}`;
     drawMarks();
@@ -1895,6 +2026,7 @@ function stopFollowing() {
     if (!follow) return;
     clearTimeout(follow.timer);
     follow = null;
+    clockState.live = false;
     if (currentLoad && currentLoad.stop) currentLoad.stop();
     currentLoad = null;
 }
@@ -1906,6 +2038,7 @@ function endFollowing(message) {
     view.liveRow.textContent = '';
     view.liveRow.append(el('span', 'rv-live-note', message));
     view.liveNote = null;
+    if (view.keys) view.keys.textContent = keysHint();
     const head = document.querySelector('.rv-head');
     if (head) head.replaceWith(buildHead());
 }

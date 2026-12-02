@@ -509,14 +509,38 @@
     font-size: 0.72rem;
     font-weight: 700;
     letter-spacing: 0.06em;
+    text-transform: uppercase;
+    font-family: var(--font-body);
     color: #fff;
     background: #c62828;
+    border: none;
     border-radius: 4px;
-    padding: 0.1rem 0.45rem;
+    padding: 0.2rem 0.5rem;
+    cursor: pointer;
+}
+
+.rv-live-badge::before {
+    content: '';
+    display: inline-block;
+    width: 0.45rem;
+    height: 0.45rem;
+    margin-right: 0.35rem;
+    border-radius: 50%;
+    background: currentColor;
+    vertical-align: 0.05rem;
 }
 
 .rv-live-badge.rv-live-behind {
     background: #4a5568;
+}
+
+.rv-live-badge.rv-live-behind:hover {
+    background: #c62828;
+}
+
+.rv-live-badge:focus-visible {
+    outline: 2px solid var(--gold-primary);
+    outline-offset: 2px;
 }
 
 .rv-live-note {
@@ -552,10 +576,37 @@
     background: rgba(212, 175, 55, 0.22);
 }
 
+.rv-transport {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.rv-skip {
+    min-width: 2.3rem;
+    height: 2rem;
+    padding: 0 0.35rem;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    background: rgba(0, 0, 0, 0.3);
+    color: var(--text-primary);
+    font-family: var(--font-body);
+    font-size: 0.8rem;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+}
+
+.rv-skip:hover {
+    border-color: var(--gold-primary);
+    color: var(--gold-primary);
+}
+
 .rv-play:focus-visible,
+.rv-skip:focus-visible,
 .rv-tab:focus-visible,
 .rv-speed:focus-visible,
-.rv-scrub:focus-visible {
+.rv-scrub:focus-visible,
+.rv-now:focus-visible {
     outline: 2px solid var(--gold-primary);
     outline-offset: 2px;
 }
@@ -564,6 +615,69 @@
     font-variant-numeric: tabular-nums;
     font-size: 0.95rem;
     white-space: nowrap;
+    display: flex;
+    align-items: baseline;
+}
+
+/* The time reads as text, and is where a time is typed */
+.rv-now {
+    width: 7ch;
+    text-align: right;
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+    background: transparent;
+    border: 1px solid transparent;
+    border-bottom: 1px dashed var(--rv-muted);
+    border-radius: 4px 4px 0 0;
+    padding: 0.1rem 0.2rem;
+    cursor: text;
+}
+
+@supports (field-sizing: content) {
+    .rv-now {
+        width: auto;
+        min-width: 4ch;
+        field-sizing: content;
+    }
+}
+
+.rv-now:hover,
+.rv-now:focus {
+    background: rgba(0, 0, 0, 0.3);
+    border-color: var(--border-color);
+}
+
+.rv-now.rv-now-bad {
+    border-color: #e57373;
+}
+
+.rv-scrub-tip {
+    position: absolute;
+    bottom: 1.7rem;
+    transform: translateX(-50%);
+    padding: 0.1rem 0.4rem;
+    border-radius: 4px;
+    background: #0d1117;
+    border: 1px solid var(--border-color);
+    color: var(--text-primary);
+    font-size: 0.78rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    pointer-events: none;
+}
+
+.rv-keys {
+    grid-column: 1 / -1;
+    margin: 0;
+    color: var(--rv-muted);
+    font-size: 0.75rem;
+}
+
+@media (hover: none) {
+    .rv-keys {
+        display: none;
+    }
 }
 
 .rv-clock-total {
@@ -628,6 +742,9 @@
     .rv-track {
         grid-column: 1 / -1;
         grid-row: 2;
+    }
+    .rv-clock {
+        justify-self: center;
     }
 }
 
