@@ -2488,7 +2488,7 @@ function unrankedStats(p) {
 // A player's profile (the per-player answer) carries their Unranked rating history, newest first: { date, games,
 // rating }. Its leaderboard entry for an inactive record counts only the games the source recorded itself (1642621: 17
 // against 185 in the history, which is what the source shows; 7 of 7 inactive records checked), so the history's game
-// count wins there, and wins are left unknown (the entry's are of the short count). The best is the highest rating in the
+// count wins there, and the wins come from Relic instead (addRelicUnrankedWins; the entry's are of the short count). The best is the highest rating in the
 // history since UNRANKED_BEST_SINCE: that reproduces the source's best for 89 of 106 lobby players and 28 of 28 out of
 // sample, against 25 and 6 for the entry's maxRating, which restarts after a pause.
 const UNRANKED_BEST_SINCE = Date.UTC(2023, 5, 15);
@@ -2520,6 +2520,33 @@ function unrankedFromProfile(profile, id) {
         record.winp = null;
     }
     return withUnrankedBest(id, record);
+}
+
+// The wins and losses of an inactive record, which the profile leaves unknown, from Relic's match history: each member of
+// a match lists their wins and losses on its ladder, and a custom lobby game (matchtype 0) is the Unranked ladder (24635115
+// and 8951957: the same counts as aoe2companion's, 2 Dec 2026). The history keeps only some old games, so its last
+// Unranked game can be a few games before the record's last (2968177: 193 of 200, 89 wins); the win rate is then that of
+// those games, and the wins stay unknown. For 1642621 and 8588069 it was the last game, the 185 games and 85 wins, and the
+// 110 games, the source shows. Returns whether Relic answered (with a game or without one).
+async function addRelicUnrankedWins(id, record) {
+    const data = JSON.parse(await httpsGet(`${RELIC_API}/leaderboard/getRecentMatchHistory?title=age2&profile_ids=[${id}]`,
+        { 'User-Agent': 'aoe2lobby.online (unranked)' }));
+    const matches = Array.isArray(own(data, 'matchHistoryStats')) ? data.matchHistoryStats : [];
+    let last = null;
+    for (const m of matches) {
+        if (num(own(m, 'matchtype_id')) !== 0 || !Array.isArray(own(m, 'matchhistorymember'))) continue;
+        const me = m.matchhistorymember.find(x => num(own(x, 'profile_id')) === id);
+        const wins = num(own(me, 'wins')), losses = num(own(me, 'losses')), at = num(own(m, 'completiontime')) ?? 0;
+        if (!Number.isSafeInteger(wins) || !Number.isSafeInteger(losses) || wins < 0 || losses < 0 || wins + losses === 0) continue;
+        if (!last || at > last.at) last = { wins, games: wins + losses, at };
+    }
+    if (!last) return true;
+    if (last.games >= (record.games ?? 0)) { // as new as the profile's history, or newer
+        record.games = last.games;
+        record.wins = last.wins;
+    }
+    record.winp = Math.round(last.wins / last.games * 100);
+    return true;
 }
 
 function askUnrankedProfiles(ids) {
@@ -2566,7 +2593,7 @@ async function fetchUnrankedProfiles() {
             const prev = unrankedCache.get(id);
             const meta = {};
             try {
-                let record = null;
+                let record = null, relicAsked = false;
                 try {
                     const p = JSON.parse(await httpsGet(`${COMPANION_API}/profiles/${id}`, COMPANION_GZIP_HEADERS, meta).finally(() => noteCompanionLimit(meta)));
                     record = unrankedFromProfile(p, id);
@@ -2575,9 +2602,15 @@ async function fetchUnrankedProfiles() {
                     if (meta.status === 429) continue; // still wanted: asked again once the window has passed
                     if (e.message !== 'HTTP 404') throw e; // no such profile: no record
                 }
+                // An inactive record's wins (unknown in the profile) from Relic; if Relic fails, the win rate stays
+                // unknown and the profile is asked again at the next refresh (see fetchUnranked)
+                if (record && record.winp === null) {
+                    try { relicAsked = await addRelicUnrankedWins(id, record); }
+                    catch (e) { console.error(`Unranked wins from Relic for ${id}:`, e.message); }
+                }
                 const at = Date.now();
                 unrankedFailedAt.delete(id);
-                unrankedCache.set(id, { stats: record, fetchedAt: at, profileAt: at, lastSeen: prev?.lastSeen ?? at });
+                unrankedCache.set(id, { stats: record, fetchedAt: at, profileAt: at, relicAsked, lastSeen: prev?.lastSeen ?? at });
                 failures = 0;
                 rebuildSoon(); // the spinner this answer ends
                 spectateDirty = true;
@@ -2628,8 +2661,11 @@ async function fetchUnranked() {
                     unrankedFailedAt.delete(id);
                     const prev = unrankedCache.get(id), lastSeen = prev?.lastSeen ?? now;
                     if (found.has(id)) unrankedCache.set(id, { stats: found.get(id), fetchedAt: now, lastSeen });
-                    // Left out: their profile's answer holds for a day, else ask it (until it answers, what was known stays)
-                    else if (prev && now - (prev.profileAt ?? -Infinity) < UNRANKED_PROFILE_KEEP_MS) unrankedCache.set(id, { ...prev, fetchedAt: now });
+                    // Left out: their profile's answer holds for a day, else ask it (until it answers, what was known stays).
+                    // A record whose win rate is unknown and that Relic hasn't answered for (it failed, or the record was
+                    // read before addRelicUnrankedWins) is asked again.
+                    else if (prev && now - (prev.profileAt ?? -Infinity) < UNRANKED_PROFILE_KEEP_MS &&
+                        !(prev.stats && prev.stats.winp === null && !prev.relicAsked)) unrankedCache.set(id, { ...prev, fetchedAt: now });
                     else leftOut.push(id);
                 }
                 if (leftOut.length) askUnrankedProfiles(leftOut);
