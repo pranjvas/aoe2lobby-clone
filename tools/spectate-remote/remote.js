@@ -43,6 +43,12 @@ const LIVE_ASK_MS = 60000;
 const LOAD_MS = 15000;           // a game's loading screen, between its launch and its first second
 const KEY_HOLD_MS = 60;
 const FASTER_PRESSES = 5;        // past the fastest preset; more presses than speeds is harmless
+// At live the view plays no faster than the game itself (x1.0), however fast it's set. At the fastest speed, this pace
+// (with a little slack) held for LIVE_HOLD_MS means caught up, unless the view is more than FAR_BEHIND_MS behind the
+// estimate of live: late in a big game the PC alone can slow playback nearly to the game's pace (x1.17 seen, 3 Dec 2026).
+const LIVE_PACE = 1.05;
+const LIVE_HOLD_MS = 8000;
+const FAR_BEHIND_MS = 10 * 60000;
 const SPEED_FACTORS = { Slow: 1.0, Casual: 1.5, Normal: 1.7, Fast: 2.0 };
 const PLAYER_COLORS = { 1: '#405BFF', 2: '#FF0000', 3: '#00FF00', 4: '#FFFF00', 5: '#00FFFF', 6: '#FF57B3', 7: '#797979', 8: '#FF9600' };
 
@@ -74,6 +80,7 @@ const state = {
     info: null, infoFor: null, infoLoading: false,
     samples: [], movedAt: 0,
     live: null, liveAskedAt: 0,
+    liveOffset: null,            // { file, ms }: how far the estimate of live was ahead of the view when it caught up
     task: null,
     note: '', noteAt: 0,
     sentState: ''
@@ -169,6 +176,7 @@ function watchNewest() {
     state.infoFor = null;
     state.live = null;
     state.liveAskedAt = 0;
+    state.liveOffset = null;
     state.samples = [];
     log('Following', path.basename(best.file));
 }
@@ -217,11 +225,13 @@ async function askLive() {
 }
 
 // The newest moment a spectator can have, estimated from when the game started: game time runs at the game's speed,
-// spectators are held back by the lobby's delay, and the loading screen comes first. Pauses in the game make it high.
+// spectators are held back by the lobby's delay, and the loading screen comes first. Pauses and lag in the game make it
+// high (2 minutes after 1:50 in an 8-player game on 3 Dec 2026), so once the view has caught up, that gap is taken off.
 function liveEstimate() {
     const l = state.live, info = state.info;
     if (!l || l.ended || !info) return null;
-    return Math.max(0, (Date.now() - l.startTime * 1000 - l.delayMin * 60000 - LOAD_MS) * info.factor);
+    const off = state.liveOffset && state.liveOffset.file === state.file ? state.liveOffset.ms : 0;
+    return Math.max(0, (Date.now() - l.startTime * 1000 - l.delayMin * 60000 - LOAD_MS) * info.factor - off);
 }
 
 function rate() {
@@ -384,16 +394,20 @@ async function fastForward(task, done) {
     if (!await fullSpeed()) return 'keys';
     const began = Date.now();
     let fastest = 0, slowSince = 0, lastTime = state.clock.time, movedAt = Date.now();
+    const trail = [];   // the view's time at each tick once at speed, for its pace over LIVE_HOLD_MS
     for (;;) {
         await sleep(TICK_MS);
         if (task.cancelled) return 'cancelled';
         const c = state.clock;
         if (!c || lockReason()) return 'lock';
-        if (c.time !== lastTime) { lastTime = c.time; movedAt = Date.now(); }
-        if (Date.now() - movedAt > STALL_MS) return 'stalled';
+        const now = Date.now();
+        if (c.time !== lastTime) { lastTime = c.time; movedAt = now; }
+        if (now - movedAt > STALL_MS) return 'stalled';
         const r = rate();
         if (done(r)) return 'done';
-        if (Date.now() - began < 3000) continue;
+        if (now - began < 3000) continue;
+        trail.push({ w: now, t: c.time });
+        while (trail.length > 1 && now - trail[1].w >= LIVE_HOLD_MS) trail.shift();
         fastest = Math.max(fastest, r);
         const pace = state.info ? state.info.factor : 1.7;
         const est = liveEstimate();
@@ -405,6 +419,10 @@ async function fastForward(task, done) {
         } else {
             slowSince = 0;
         }
+        // At the game's own pace for a while: caught up, even when the estimate is off by minutes
+        const held = now - trail[0].w;
+        if (held >= LIVE_HOLD_MS && (c.time - trail[0].t) / held <= pace * LIVE_PACE &&
+            (est === null || est - c.time < FAR_BEHIND_MS)) return 'live';
         if (est !== null && c.time >= est) return 'live';
     }
 }
@@ -415,6 +433,11 @@ async function finishTrip(task, how, arrived) {
     if (how === 'keys' || how === 'lock') return;
     // Stalled: paused, or no longer spectating, so nothing more is pressed
     if (how === 'stalled') { note('The game stopped moving (paused?), so the remote stopped. Press Normal or GO LIVE to go on.'); return; }
+    if (how === 'live') {
+        // Where live really is: the estimate may be ahead by the game's pauses and lag
+        const est = liveEstimate(), old = state.liveOffset && state.liveOffset.file === state.file ? state.liveOffset.ms : 0;
+        if (est !== null) state.liveOffset = { file: state.file, ms: old + Math.max(0, est - state.clock.time) };
+    }
     await press('speedNormal');
     if (how === 'live') note(`Live: caught up with the game at ${clock(state.clock.time)}.`);
     else note(arrived());
@@ -423,6 +446,7 @@ async function finishTrip(task, how, arrived) {
 async function goLive() {
     const why = lockReason();
     if (why) { note(why); return false; }
+    state.liveOffset = null;   // measured again on arrival
     const task = startTask('Going live...', 'live');
     const how = await fastForward(task, () => false);
     await finishTrip(task, how, () => 'Live.');
@@ -487,7 +511,7 @@ function tripProgress(r) {
     let left;
     if (task.target === 'live') {
         const est = liveEstimate(), gaining = r - info.factor;
-        if (est === null || gaining <= 0.05) return ` (at x${(r / info.factor).toFixed(1)})`;
+        if (est === null || r <= info.factor * LIVE_PACE) return ` (at x${(r / info.factor).toFixed(1)})`;
         left = (est - c.time) / gaining;
     } else {
         left = (task.target - c.time) / r;

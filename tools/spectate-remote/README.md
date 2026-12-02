@@ -37,7 +37,10 @@ While it's going somewhere, the bar says how fast the game really plays and abou
   which never takes the keyboard from the game.
 - **Going somewhere.** Fastest replay speed until the recording reaches the time, then normal speed. Live: fastest
   speed until playback falls back to the game's own pace, which means it has caught up with what the game has
-  received (spectators stay the lobby's delay behind, often 2 minutes).
+  received (spectators stay the lobby's delay behind, often 2 minutes). That pace held for 8 seconds counts as live
+  even when the estimate of live is off, and the estimate is then corrected: pauses and lag make it run ahead (2
+  minutes after 1:50 of an 8-player game). More than 10 minutes behind the estimate, a slow stretch is taken to be the
+  PC, not live: late in a big game it can play barely faster than the game itself.
 - **How far behind live** comes from aoe2lobby.online's list of games in progress (when the game started); `--no-site`
   turns that off.
 
