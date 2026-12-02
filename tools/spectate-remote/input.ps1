@@ -209,6 +209,7 @@ namespace SpecRemote
             timeline.Dock = DockStyle.Top;
             timeline.Height = 28;
             timeline.Seek += ms => Host.Out("ui seek " + ms.ToString(CultureInfo.InvariantCulture));
+            timeline.GoLive += () => Host.Out("ui live");
 
             buttons.Dock = DockStyle.Top;
             buttons.Height = 30;
@@ -431,6 +432,22 @@ namespace SpecRemote
         string busy = "";
         int hoverX = -1;
         public event Action<long> Seek;
+        public event Action GoLive;
+
+        // A click this close to the live mark, or past it, goes live. Live moves on while the view catches up, so a
+        // point a little short of the mark would stop the trip minutes behind live, at normal speed.
+        public const int LiveZonePx = 40;
+
+        static int LiveX(int width, double live, double scale)
+        {
+            return 1 + (int)(Math.Min(1, live / scale) * (width - 2));
+        }
+
+        public static bool InLiveZone(int x, int width, double live, double scale)
+        {
+            if (live <= 0 || scale <= 0) return false;
+            return x >= LiveX(width, live, scale) - LiveZonePx;
+        }
 
         public Timeline()
         {
@@ -461,7 +478,9 @@ namespace SpecRemote
         protected override void OnMouseLeave(EventArgs e) { hoverX = -1; Invalidate(); }
         protected override void OnMouseClick(MouseEventArgs e)
         {
-            if (scale > 0 && Seek != null) Seek((long)TimeAt(e.X));
+            if (scale <= 0) return;
+            if (InLiveZone(e.X, Width, live, scale)) { if (GoLive != null) GoLive(); }
+            else if (Seek != null) Seek((long)TimeAt(e.X));
         }
 
         // Top 13 px: the time under the pointer; below it the bar (y 17-22) and the thumb
@@ -487,10 +506,16 @@ namespace SpecRemote
             }
             if (hoverX >= 0)
             {
-                string label = Clock(TimeAt(hoverX));
+                bool toLive = InLiveZone(hoverX, Width, live, scale);
+                if (toLive)
+                {
+                    int zx = Math.Max(1, LiveX(Width, live, scale) - LiveZonePx);
+                    using (Brush b = new SolidBrush(Color.FromArgb(150, 235, 70, 70))) g.FillRectangle(b, zx, y - 2, w + 1 - zx, h + 4);
+                }
+                string label = toLive ? "GO LIVE" : Clock(TimeAt(hoverX));
                 SizeF size = g.MeasureString(label, Font);
                 float x = Math.Max(0, Math.Min(Width - size.Width, hoverX - size.Width / 2));
-                using (Brush b = new SolidBrush(ForeColor)) g.DrawString(label, Font, b, x, -2);
+                using (Brush b = new SolidBrush(toLive ? Color.FromArgb(255, 140, 140) : ForeColor)) g.DrawString(label, Font, b, x, -2);
                 using (Pen p = new Pen(Color.FromArgb(160, 230, 233, 240))) g.DrawLine(p, hoverX, y - 3, hoverX, y + h + 3);
             }
         }

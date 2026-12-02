@@ -10,7 +10,7 @@ over the game:
 | | |
 |---|---|
 | **GO LIVE** (Ctrl+Alt+L) | fastest speed until the view catches up with the game, then normal speed |
-| Timeline | click anywhere ahead to go there; gold is where you are, red is the estimated live moment |
+| Timeline | click anywhere ahead to go there; gold is where you are, red is the estimated live moment. A click close to the red mark (it lights up and says GO LIVE) goes live: live moves on while you catch up, so a point just short of it would leave you minutes behind |
 | **Go to...** (Ctrl+Alt+J) | type a time: `12:30`, `1:02:03`, or minutes (`25`) |
 | +1 min (Ctrl+Alt+]) | a minute on |
 | Pause, Slower, Faster, Normal | the game's own replay controls |
