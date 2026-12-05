@@ -90,7 +90,7 @@ const MODS_ICON = '<svg class="nav-mods-icon" viewBox="0 0 24 24" aria-hidden="t
 // Content-Security-Policy allows no inline script)
 const SORT_SCRIPT = '<script src="/table-sort.js?v=1" defer></script>';
 // The live chat panel (chat.js, as index.html loads it); a map's page opens that map's room
-const CHAT_SRC = '/chat.js?v=1';
+const CHAT_SRC = '/chat.js?v=2';
 const chatScript = chat => !chat ? '' : `    <script src="${CHAT_SRC}" defer${chat.room ? ` data-room="${esc(chat.room)}" data-room-name="${esc(chat.name)}"` : ''}></script>\n`;
 
 // The page around the content: the site's header, stylesheet, icons, preview tags and analytics. chat: the live chat

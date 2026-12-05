@@ -9,9 +9,14 @@
 // nothing longer is kept; addresses are only used in memory, for the limits. The last ROOM_KEEP messages of each room, for
 // up to KEEP_MS, are kept in chat_history.json over restarts (deploy/push.sh keeps the file), with the key (so tags stay
 // the same) and the mutes (by tag).
-// Moderation: POST /api/chat/admin, answered only to a request made on the server itself (curl to 127.0.0.1:3002, without
-// Caddy's X-Forwarded-For; the Caddyfile also refuses the path): { op: "recent" | "delete" | "mute" | "unmute" | "clear",
-// id, tag, minutes, room, purge }.
+// Moderation, two ways in, the same actions: { op: "check" | "recent" | "mutes" | "delete" | "mute" | "unmute" | "clear",
+// id, tag, minutes, name, room, purge }.
+// - In the page: POST /api/chat/mod with the moderators' key in the body ("key"; a body is never logged, and Caddy logs
+//   headers). The key is made on first start at modKeyFile, outside the deployed folder like the relay key, and only its
+//   hash is held. A page signs in by typing /mod in the chat (chat.js); messages starting /mod, or holding the key, are
+//   never sent. Wrong keys: MOD_FAILS_MAX per address in MOD_FAILS_WINDOW_MS. Each action is logged, without the key.
+// - On the server itself: POST /api/chat/admin with no key, answered only to a request made there (curl to
+//   127.0.0.1:3002, without Caddy's X-Forwarded-For; the Caddyfile also refuses the path).
 'use strict';
 const fs = require('fs');
 const crypto = require('crypto');
@@ -31,7 +36,8 @@ const ONLINE_EVERY_MS = 3000;
 const BUCKET = 5, REFILL_MS = 3000, GAP_MS = 1000, SAME_TEXT_MS = 30000;
 const GLOBAL_MAX = 40, GLOBAL_WINDOW_MS = 10000;
 const SAVE_MS = 30000;
-const MUTE_DEFAULT_MIN = 24 * 60;
+const MUTE_DEFAULT_MIN = 24 * 60, MUTE_MAX_MIN = 365 * 24 * 60;
+const MOD_FAILS_MAX = 10, MOD_FAILS_WINDOW_MS = 10 * 60 * 1000;
 const ROOMS_LIST_MAX = 60, ROOMS_SEARCH_MAX = 30;
 // Names that would pass for the site's own staff
 const RESERVED_NAMES = /^(admin|administrator|moderator|mod|mods|staff|system|server|aoe2lobby|aoe2lobbyonline|official|support)$/;
@@ -79,12 +85,15 @@ function maskSlurs(text) {
 const publicMessage = m => ({ id: m.id, at: m.at, name: m.name, tag: m.tag, text: m.text });
 const isTag = v => typeof v === 'string' && /^[0-9a-f]{4}$/.test(v);
 
-function create({ file, clientIp, readBody, maps, liveMaps }) {
-    // maps(): { bySlug: Map(slug -> { name }) }; liveMaps(): Map(map name -> open lobbies now)
+function create({ file, modKeyFile, clientIp, readBody, maps, liveMaps }) {
+    // maps(): { bySlug: Map(slug -> { name }) }; liveMaps(): Map(map name -> open lobbies now); modKeyFile: where the
+    // moderators' key is kept (none: no moderating from the page)
     let secret = crypto.randomBytes(32);
     let lastId = 0;
     const rooms = new Map(); // room -> { messages: [], clients: Set(res), ips: Map(ip -> connections), onlineSent }
-    const mutes = new Map(); // tag -> until (ms)
+    const mutes = new Map(); // tag -> { until (ms), name (the name they used, for the moderators' list) }
+    const modFails = new Map(); // ip -> { count, at }: wrong moderator keys
+    let modKeyHash = null;
     const limits = new Map(); // ip -> { tokens, at, lastAt, lastText }
     const ipConns = new Map(); // ip -> stream connections, all rooms
     let streams = 0;
@@ -92,6 +101,7 @@ function create({ file, clientIp, readBody, maps, liveMaps }) {
     let dirty = false;
 
     load();
+    loadModKey();
 
     function room(id) {
         let r = rooms.get(id);
@@ -112,6 +122,25 @@ function create({ file, clientIp, readBody, maps, liveMaps }) {
         if (id === GLOBAL) return GLOBAL_NAME;
         return maps().bySlug.get(id)?.name ?? id;
     }
+
+    function loadModKey() {
+        if (!modKeyFile) return;
+        let key = '';
+        try { key = fs.readFileSync(modKeyFile, 'utf8').trim(); } catch (e) { }
+        if (!key) {
+            key = crypto.randomBytes(24).toString('base64url');
+            try {
+                fs.writeFileSync(modKeyFile, key + '\n', { mode: 0o600, flag: 'wx' });
+            } catch (e) {
+                console.error('Chat: making the moderator key failed:', e.message);
+                return;
+            }
+        }
+        modKeyHash = crypto.createHash('sha256').update(key).digest();
+    }
+
+    const isModKey = v => typeof v === 'string' && v.length >= 16 && v.length <= 200 && modKeyHash !== null &&
+        crypto.timingSafeEqual(crypto.createHash('sha256').update(v).digest(), modKeyHash);
 
     const tagOf = ip => crypto.createHmac('sha256', secret).update(String(ip)).digest('hex').slice(0, 4);
 
@@ -140,8 +169,8 @@ function create({ file, clientIp, readBody, maps, liveMaps }) {
             if (messages.length) room(id).messages = messages;
             for (const m of messages) if (m.id > lastId) lastId = m.id;
         }
-        for (const [tag, until] of Array.isArray(data.mutes) ? data.mutes : []) {
-            if (isTag(tag) && Number.isFinite(until) && until > now) mutes.set(tag, until);
+        for (const [tag, until, name] of Array.isArray(data.mutes) ? data.mutes.filter(Array.isArray) : []) {
+            if (isTag(tag) && Number.isFinite(until) && until > now) mutes.set(tag, { until, name: typeof name === 'string' ? cleanLine(name).slice(0, 40) : '' });
         }
         let count = 0;
         for (const r of rooms.values()) count += r.messages.length;
@@ -158,8 +187,11 @@ function create({ file, clientIp, readBody, maps, liveMaps }) {
             if (keep.length !== r.messages.length) r.messages = keep;
             if (keep.length) out[id] = keep;
         }
-        for (const [tag, until] of mutes) if (until <= now) mutes.delete(tag);
-        const body = JSON.stringify({ version: 1, savedAt: now, lastId, secret: secret.toString('hex'), rooms: out, mutes: [...mutes] });
+        for (const [tag, m] of mutes) if (m.until <= now) mutes.delete(tag);
+        const body = JSON.stringify({
+            version: 1, savedAt: now, lastId, secret: secret.toString('hex'), rooms: out,
+            mutes: [...mutes].map(([tag, m]) => [tag, m.until, m.name])
+        });
         const tmp = `${file}.${process.pid}.tmp`;
         try {
             fs.writeFileSync(tmp, body);
@@ -224,10 +256,13 @@ function create({ file, clientIp, readBody, maps, liveMaps }) {
         const text = cleanLine(body.text);
         if (!text) return json(res, 400, { error: 'Type a message first' });
         if (length(text) > TEXT_MAX) return json(res, 400, { error: `Messages can be up to ${TEXT_MAX} characters` });
+        // The moderators' sign-in, typed in the chat by a page that doesn't know it (an old chat.js), and the key itself
+        if (/^\/mod\b/i.test(text)) return json(res, 400, { error: "That's a command, so it wasn't sent" });
+        if (text.split(' ').some(isModKey)) return json(res, 400, { error: "That's the moderators' key, so it wasn't sent" });
         const ip = clientIp(req), now = Date.now();
         const tag = tagOf(ip);
         const muted = mutes.get(tag);
-        if (muted && muted > now) return json(res, 403, { error: "You can't send messages in this chat for now" });
+        if (muted && muted.until > now) return json(res, 403, { error: "You can't send messages in this chat for now" });
         const wait = waitFor(ip, text, now);
         if (wait) {
             const s = Math.max(1, Math.ceil(wait.ms / 1000));
@@ -323,70 +358,130 @@ function create({ file, clientIp, readBody, maps, liveMaps }) {
         json(res, 200, { total: totalOnline(), rooms: list });
     }
 
-    // Only from the server itself: Caddy always adds X-Forwarded-For, and the Caddyfile refuses the path too
-    async function admin(req, res) {
-        const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
-        if (!local || req.headers['x-forwarded-for'] !== undefined) return json(res, 404, { error: 'Not found' });
-        let body;
-        try { body = JSON.parse((await readBody(req, BODY_MAX)).toString('utf8')); } catch (e) { return json(res, 400, { error: 'Bad JSON' }); }
-        const op = body?.op;
+    function muteList() {
         const now = Date.now();
+        return [...mutes].filter(([, m]) => m.until > now).map(([tag, m]) => ({ tag, until: m.until, name: m.name }))
+            .sort((a, b) => a.until - b.until);
+    }
+
+    // The name a tag used last, for the list of mutes
+    function lastName(tag) {
+        let last = null;
+        for (const r of rooms.values()) for (const m of r.messages) if (m.tag === tag && (!last || m.at > last.at)) last = m;
+        return last ? last.name : '';
+    }
+
+    // A moderation action: { status, body }
+    function moderate(body) {
+        const op = body && body.op;
+        const now = Date.now();
+        const out = (status, b) => ({ status, body: b });
+        if (op === 'check') return out(200, { ok: true, mutes: muteList() });
+        if (op === 'mutes') return out(200, { mutes: muteList() });
         if (op === 'recent') {
-            const out = [];
+            const list = [];
             for (const [id, r] of rooms) {
                 if (body.room && body.room !== id) continue;
-                for (const m of r.messages) out.push({ room: id, ...publicMessage(m) });
+                for (const m of r.messages) list.push({ room: id, ...publicMessage(m) });
             }
-            out.sort((a, b) => a.id - b.id);
-            return json(res, 200, { messages: out.slice(-(Number.isSafeInteger(body.n) ? body.n : 50)) });
+            list.sort((a, b) => a.id - b.id);
+            const n = Number.isSafeInteger(body.n) && body.n > 0 ? Math.min(body.n, 1000) : 50;
+            return out(200, { messages: list.slice(-n) });
         }
         if (op === 'delete') {
+            if (!Number.isSafeInteger(body.id)) return out(400, { error: 'id: a message id' });
             for (const [id, r] of rooms) {
                 const i = r.messages.findIndex(m => m.id === body.id);
                 if (i < 0) continue;
                 r.messages.splice(i, 1);
                 dirty = true;
                 broadcast(id, { t: 'del', ids: [body.id] });
-                return json(res, 200, { ok: true, room: id });
+                return out(200, { ok: true, room: id });
             }
-            return json(res, 404, { error: 'No such message' });
+            return out(404, { error: 'That message is already gone' });
         }
         if (op === 'mute' || op === 'unmute') {
-            if (!isTag(body.tag)) return json(res, 400, { error: 'tag: 4 hex digits' });
+            if (!isTag(body.tag)) return out(400, { error: 'tag: 4 hex digits' });
             let removed = 0;
             if (op === 'unmute') {
                 mutes.delete(body.tag);
             } else {
-                const minutes = Number.isFinite(body.minutes) && body.minutes > 0 ? body.minutes : MUTE_DEFAULT_MIN;
-                mutes.set(body.tag, now + minutes * 60000);
+                const minutes = Number.isFinite(body.minutes) && body.minutes > 0 ? Math.min(body.minutes, MUTE_MAX_MIN) : MUTE_DEFAULT_MIN;
+                const name = cleanLine(typeof body.name === 'string' ? body.name : '').slice(0, 40) || lastName(body.tag);
+                mutes.set(body.tag, { until: now + minutes * 60000, name });
                 if (body.purge) {
                     for (const [id, r] of rooms) {
                         const gone = r.messages.filter(m => m.tag === body.tag).map(m => m.id);
                         if (!gone.length) continue;
                         r.messages = r.messages.filter(m => m.tag !== body.tag);
                         removed += gone.length;
-                        broadcast(id, { t: 'del', ids: gone });
+                        broadcast(id, { t: 'del', ids: gone, tag: body.tag }); // tag: older ones a page still shows go too
                     }
                 }
             }
             dirty = true;
-            return json(res, 200, { ok: true, removed, until: mutes.get(body.tag) ?? null });
+            return out(200, { ok: true, removed, until: mutes.get(body.tag)?.until ?? null, mutes: muteList() });
         }
         if (op === 'clear') {
+            if (typeof body.room !== 'string') return out(400, { error: 'room: a room id' });
             const r = rooms.get(body.room);
-            if (!r) return json(res, 404, { error: 'No such room' });
-            const gone = r.messages.map(m => m.id);
-            r.messages = [];
-            dirty = true;
-            broadcast(body.room, { t: 'del', ids: gone });
-            return json(res, 200, { ok: true, removed: gone.length });
+            const gone = r ? r.messages.map(m => m.id) : [];
+            if (gone.length) {
+                r.messages = [];
+                dirty = true;
+                broadcast(body.room, { t: 'del', ids: gone, all: true });
+            }
+            return out(200, { ok: true, removed: gone.length });
         }
-        return json(res, 400, { error: 'op: recent, delete, mute, unmute or clear' });
+        return out(400, { error: 'op: check, recent, mutes, delete, mute, unmute or clear' });
+    }
+
+    // Only from the server itself: Caddy always adds X-Forwarded-For, and the Caddyfile refuses the path too
+    async function admin(req, res) {
+        const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+        if (!local || req.headers['x-forwarded-for'] !== undefined) return json(res, 404, { error: 'Not found' });
+        let body;
+        try { body = JSON.parse((await readBody(req, BODY_MAX)).toString('utf8')); } catch (e) { return json(res, 400, { error: 'Bad JSON' }); }
+        const r = moderate(body);
+        json(res, r.status, r.body);
+    }
+
+    // From a moderator's page, with the key
+    async function mod(req, res) {
+        if (!sameOrigin(req)) return json(res, 403, { error: 'Sent from another site' });
+        if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) return json(res, 415, { error: 'Send JSON' });
+        const ip = clientIp(req), now = Date.now();
+        let fails = modFails.get(ip);
+        if (fails && now - fails.at >= MOD_FAILS_WINDOW_MS) { modFails.delete(ip); fails = null; }
+        if (fails && fails.count >= MOD_FAILS_MAX) {
+            const s = Math.ceil((MOD_FAILS_WINDOW_MS - (now - fails.at)) / 1000);
+            return json(res, 429, { error: 'Too many wrong keys: try again later', retryIn: s }, { 'Retry-After': String(s) });
+        }
+        let body;
+        try {
+            body = JSON.parse((await readBody(req, BODY_MAX)).toString('utf8'));
+        } catch (e) {
+            if (!res.headersSent && !res.destroyed) json(res, 400, { error: 'Bad request' });
+            return;
+        }
+        if (!modKeyHash) return json(res, 503, { error: 'Moderating from the page is off' });
+        if (!isModKey(body && body.key)) {
+            if (!fails) modFails.set(ip, fails = { count: 0, at: now });
+            fails.count++;
+            return json(res, 401, { error: "That isn't the moderators' key" });
+        }
+        const r = moderate(body);
+        if (r.status === 200 && !['check', 'mutes', 'recent'].includes(body.op)) {
+            const what = body.op === 'delete' ? `message ${body.id} in ${r.body.room}` : body.op === 'clear' ? `room ${body.room}` : `tag ${body.tag}`;
+            console.log(`Chat: a moderator ran ${body.op} on ${what}${r.body.removed ? `, ${r.body.removed} messages removed` : ''}`);
+        }
+        json(res, r.status, r.body);
     }
 
     // true when the request was a chat one (answered here)
     async function handle(req, res, pathname, query) {
         if (pathname === '/api/chat/admin' && req.method === 'POST') { await admin(req, res); return true; }
+        if (pathname === '/api/chat/mod' && req.method === 'POST') { await mod(req, res); return true; }
         if (pathname === '/api/chat' && req.method === 'POST') { await receive(req, res); return true; }
         if (req.method !== 'GET' && req.method !== 'HEAD') return false;
         if (pathname === '/api/chat/stream') { stream(req, res, query); return true; }
@@ -416,6 +511,7 @@ function create({ file, clientIp, readBody, maps, liveMaps }) {
     const sweepTimer = setInterval(() => {
         const now = Date.now();
         for (const [ip, l] of limits) if (now - l.lastAt > Math.max(SAME_TEXT_MS, BUCKET * REFILL_MS)) limits.delete(ip);
+        for (const [ip, f] of modFails) if (now - f.at >= MOD_FAILS_WINDOW_MS) modFails.delete(ip);
     }, 60000);
     sweepTimer.unref();
 

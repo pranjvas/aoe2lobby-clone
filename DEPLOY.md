@@ -46,13 +46,22 @@ stream reconnects after the restart and reloads itself, so bump `?v=` whenever `
 The live chat (`chat-server.js`, with the panel in `chat.js`) has an "All players" room and one room per map, named by the
 map pages' slugs; the home page and the map pages load it. Messages arrive over a stream (`/api/chat/stream?room=`) and are
 sent with `POST /api/chat`. The last 100 messages of each room, for up to 7 days, are kept in `chat_history.json` (kept by
-deploys) with the key that makes each sender's 4-character tag, and any mutes. To moderate, on the server (the Caddyfile
-refuses this path from outside, and the app answers it only without a proxy):
+deploys) with the key that makes each sender's 4-character tag, and any mutes.
+
+To moderate in the page: type `/mod` in the chat (it is never sent) and give the moderators' key, which the server makes
+on its first start at `~/.aoe2lobby-chat-mod-key` in the app user's home (outside the deployed folder, so deploys keep
+it; only its hash is held in memory). The browser keeps it as `aoe2ChatMod`. **Delete** and **Mute** then show beside
+each message, and the shield button lists the mutes (with **Unmute**) and has **Clear this room** and **Sign out**. To
+change the key, delete the file and `pm2 reload`: every signed-in page is signed out. Each action is logged
+(`Chat: a moderator ran ...`), without the key. Ten wrong keys from one address lock it out for 10 minutes.
+
+Or on the server, with no key (the Caddyfile refuses this path from outside, and the app answers it only without a proxy):
 
 ```bash
 curl -s 127.0.0.1:3002/api/chat/admin -d '{"op":"recent","n":30}'                       # the latest messages, with ids and tags
 curl -s 127.0.0.1:3002/api/chat/admin -d '{"op":"delete","id":123}'                     # remove one message
 curl -s 127.0.0.1:3002/api/chat/admin -d '{"op":"mute","tag":"ab12","minutes":1440,"purge":true}'  # mute a tag (and remove its messages)
+curl -s 127.0.0.1:3002/api/chat/admin -d '{"op":"mutes"}'                               # who is muted, until when
 curl -s 127.0.0.1:3002/api/chat/admin -d '{"op":"unmute","tag":"ab12"}'
 curl -s 127.0.0.1:3002/api/chat/admin -d '{"op":"clear","room":"arabia"}'               # empty a room
 ```

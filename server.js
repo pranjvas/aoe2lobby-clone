@@ -3635,6 +3635,8 @@ function lobbyMapCounts() {
 }
 const chat = require('./chat-server').create({
     file: path.join(__dirname, 'chat_history.json'), clientIp, readBody, liveMaps: lobbyMapCounts,
+    // The moderators' key, beside the relay key: outside the deployed folder, so a deploy keeps it
+    modKeyFile: process.env.CHAT_MOD_KEY_FILE || path.join(os.homedir(), '.aoe2lobby-chat-mod-key'),
     maps: () => { try { return mapSlugs(); } catch (e) { return { bySlug: new Map() }; } } // map history unavailable: global only
 });
 

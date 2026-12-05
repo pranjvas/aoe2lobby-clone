@@ -3,6 +3,8 @@
 // this script tag), and the Maps view offers the room of the map it shows (app.js sets window.aoe2ChatMap and sends the
 // aoe2:map event). On a wide screen the panel sits beside the page; on a narrower one it opens over it from a button.
 // Kept in this browser only (aoe2Chat, local storage): the name picked, whether the panel is open and the room last picked.
+// Moderators sign in by typing /mod in the chat and then the moderators' key (kept as aoe2ChatMod): Delete and Mute then
+// show beside each message, and the shield button opens the mutes, Clear this room and Sign out (POST /api/chat/mod).
 (function () {
     'use strict';
     const script = document.currentScript;
@@ -14,6 +16,9 @@
     const NAME_MIN = 2, NAME_MAX = 20;
     const pageRoom = (script && script.dataset.room) || null;
     const pageRoomName = (script && script.dataset.roomName) || null;
+    const MOD_STORE = 'aoe2ChatMod';
+    let modKey = null;
+    try { modKey = localStorage.getItem(MOD_STORE) || null; } catch (e) { }
 
     const str = v => (typeof v === 'string' ? v : '');
     let saved = {};
@@ -64,11 +69,31 @@
                 <span class="chat-room-name"></span><span class="chat-caret" aria-hidden="true">&#x25BE;</span>
             </button>
             <span class="chat-online" title="People in this room now"></span>
+            <button type="button" class="chat-mod-btn" hidden aria-expanded="false" aria-controls="chatMod" aria-label="Moderator tools" title="Moderator tools">&#x1F6E1;&#xFE0F;</button>
             <button type="button" class="chat-close" aria-label="Close the chat" title="Close">&times;</button>
         </div>
         <div class="chat-rooms" hidden>
             <input type="search" class="chat-room-search" placeholder="Find a map's room" aria-label="Find a map's room" maxlength="60" autocomplete="off">
             <ul class="chat-room-list" aria-label="Rooms"></ul>
+        </div>
+        <div class="chat-mod" id="chatMod" hidden>
+            <form class="chat-mod-login">
+                <label class="chat-mod-label">Moderator key
+                    <input type="password" class="chat-mod-key" maxlength="200" autocomplete="current-password" spellcheck="false"></label>
+                <div class="chat-mod-row">
+                    <button type="submit" class="chat-small-btn primary">Sign in</button>
+                    <button type="button" class="chat-small-btn chat-mod-cancel">Cancel</button>
+                </div>
+            </form>
+            <div class="chat-mod-tools">
+                <p class="chat-mod-note">You're a moderator. <strong>Delete</strong> and <strong>Mute</strong> are beside each message.</p>
+                <h3 class="chat-mod-sub">Muted now</h3>
+                <ul class="chat-mute-list" aria-label="Muted people"></ul>
+                <div class="chat-mod-row">
+                    <button type="button" class="chat-small-btn danger chat-clear">Clear this room</button>
+                    <button type="button" class="chat-small-btn chat-mod-out">Sign out</button>
+                </div>
+            </div>
         </div>
         <button type="button" class="chat-suggest" hidden></button>
         <ol class="chat-messages" role="log" aria-live="polite" aria-label="Messages"></ol>
@@ -92,6 +117,8 @@
     const form = $('.chat-form'), asRow = $('.chat-as'), nameBtn = $('.chat-name-btn'), nameRow = $('.chat-name-row');
     const nameInput = $('.chat-name-input'), input = $('.chat-input'), sendBtn = $('.chat-send'), statusEl = $('.chat-status');
     const launcherOnline = launcher.querySelector('.chat-launcher-online'), badge = launcher.querySelector('.chat-badge');
+    const modBtn = $('.chat-mod-btn'), modBox = $('.chat-mod'), modLogin = $('.chat-mod-login'), modKeyInput = $('.chat-mod-key');
+    const modTools = $('.chat-mod-tools'), muteList = $('.chat-mute-list'), clearBtn = $('.chat-clear');
 
     document.body.append(launcher, panel);
 
@@ -146,8 +173,13 @@
         if (!st.name) nameInput.value = '';
     }
 
-    function setStatus(text) {
+    // kind 'ok': done (green, and it goes after a while); otherwise a problem
+    let statusTimer = null;
+    function setStatus(text, kind) {
+        clearTimeout(statusTimer);
         statusEl.textContent = text || '';
+        statusEl.classList.toggle('ok', kind === 'ok');
+        if (kind === 'ok' && text) statusTimer = setTimeout(() => { if (statusEl.textContent === text) setStatus(''); }, 8000);
     }
 
     function showSuggest() {
@@ -177,6 +209,15 @@
             typeof m.tag === 'string' && typeof m.text === 'string';
     }
 
+    function smallButton(cls, text, title) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = cls;
+        b.textContent = text;
+        if (title) b.title = title;
+        return b;
+    }
+
     function span(cls, text) {
         const s = document.createElement('span');
         s.className = cls;
@@ -195,6 +236,12 @@
         const tag = span('chat-tag', '#' + m.tag);
         tag.title = "This person's tag: two people with the same name have different tags";
         li.append(time, name, tag, span('chat-text', m.text));
+        if (modKey) {
+            const acts = document.createElement('span');
+            acts.className = 'chat-mod-acts';
+            acts.append(smallButton('chat-del', 'Delete', 'Delete this message'), smallButton('chat-mute', 'Mute', `Mute ${m.name} #${m.tag}`));
+            li.append(acts);
+        }
         return li;
     }
 
@@ -271,7 +318,9 @@
             } else if (d.t === 'msg' && validMessage(d.m)) {
                 addMessage(d.m);
             } else if (d.t === 'del' && Array.isArray(d.ids)) {
-                removeMessages(d.ids);
+                // all: the room was cleared; tag: someone's messages went (a page can show more than the server keeps)
+                if (d.all) removeMessages(st.messages.map(m => m.id));
+                else removeMessages(d.ids.concat(typeof d.tag === 'string' ? st.messages.filter(m => m.tag === d.tag).map(m => m.id) : []));
             } else if (d.t === 'online') {
                 if (Number.isSafeInteger(d.online)) st.online = d.online;
                 if (Number.isSafeInteger(d.total)) st.total = d.total;
@@ -309,6 +358,7 @@
     // ------------------------------------------------------------------------------------------------------- the rooms
     let roomsRequest = 0, roomsTimer = null;
     function openRooms() {
+        closeMod();
         roomsBox.hidden = false;
         roomBtn.setAttribute('aria-expanded', 'true');
         roomSearch.value = '';
@@ -369,11 +419,223 @@
         }
     }
 
+    // ---------------------------------------------------------------------------------------------------- moderating
+    // key: a key being tried (signing in); otherwise the one signed in with, and a 401 means it was changed on the server
+    async function modCall(body, key) {
+        const r = await fetch('/api/chat/mod', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(Object.assign({}, body, { key: key || modKey }))
+        });
+        let d = {};
+        try { d = await r.json(); } catch (x) { }
+        if (!d || typeof d !== 'object') d = {};
+        if (r.status === 401 && !key && modKey) signOut("You're signed out of moderating: the moderator key was changed.");
+        return { ok: r.ok, status: r.status, d };
+    }
+
+    const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+    const errorText = (r, what) => (typeof r.d.error === 'string' ? r.d.error : `Couldn't ${what} (error ${r.status}).`);
+
+    function setMod(key) {
+        modKey = key;
+        try { if (key) localStorage.setItem(MOD_STORE, key); else localStorage.removeItem(MOD_STORE); } catch (e) { }
+        modBtn.hidden = !key;
+        renderAll();
+    }
+
+    function openMod() {
+        closeRooms();
+        modBox.hidden = false;
+        modBtn.setAttribute('aria-expanded', 'true');
+        modLogin.hidden = !!modKey;
+        modTools.hidden = !modKey;
+        if (modKey) loadMutes();
+        else { modKeyInput.value = ''; modKeyInput.focus(); }
+    }
+    function closeMod() {
+        if (modBox.hidden) return;
+        modBox.hidden = true;
+        modBtn.setAttribute('aria-expanded', 'false');
+        modKeyInput.value = '';
+    }
+
+    async function signIn(key) {
+        key = key.trim();
+        if (!key) { modKeyInput.focus(); return; }
+        setStatus('Checking the key…', 'ok');
+        try {
+            const r = await modCall({ op: 'check' }, key);
+            if (!r.ok) { setStatus(errorText(r, 'sign in')); return; }
+            setMod(key);
+            openMod();
+            showMutes(r.d.mutes);
+            setStatus("You're signed in as a moderator.", 'ok');
+        } catch (e) {
+            setStatus("Couldn't sign in: check your connection.");
+        }
+    }
+
+    function signOut(why) {
+        closeMod();
+        setMod(null);
+        if (why) setStatus(why); else setStatus("You're signed out of moderating.", 'ok');
+    }
+
+    function untilText(at) {
+        const d = new Date(at);
+        const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        if (d.toDateString() === new Date().toDateString()) return hm;
+        return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) + ' ' + hm;
+    }
+
+    async function loadMutes() {
+        muteList.innerHTML = '<li class="chat-room-note">Loading…</li>';
+        try {
+            const r = await modCall({ op: 'mutes' });
+            if (r.ok) showMutes(r.d.mutes);
+            else if (modKey) muteList.innerHTML = '<li class="chat-room-note">Couldn\'t load the mutes.</li>';
+        } catch (e) {
+            muteList.innerHTML = '<li class="chat-room-note">Couldn\'t load the mutes.</li>';
+        }
+    }
+
+    function showMutes(mutes) {
+        muteList.textContent = '';
+        const valid = Array.isArray(mutes) ? mutes.filter(m => m && typeof m.tag === 'string' && Number.isFinite(m.until)) : [];
+        if (!valid.length) {
+            muteList.innerHTML = '<li class="chat-room-note">Nobody is muted.</li>';
+            return;
+        }
+        for (const m of valid) {
+            const li = document.createElement('li');
+            li.className = 'chat-mute-item';
+            const who = `${typeof m.name === 'string' && m.name ? m.name : 'Someone'} #${m.tag}`;
+            li.append(span('chat-mute-who', who), span('chat-mute-until', 'until ' + untilText(m.until)));
+            const b = smallButton('chat-small-btn', 'Unmute', 'Unmute ' + who);
+            b.addEventListener('click', async () => {
+                b.disabled = true;
+                try {
+                    const r = await modCall({ op: 'unmute', tag: m.tag });
+                    if (r.ok) { showMutes(r.d.mutes); setStatus(`Unmuted ${who}.`, 'ok'); } else { setStatus(errorText(r, 'unmute')); b.disabled = false; }
+                } catch (e) {
+                    setStatus("Couldn't unmute: check your connection.");
+                    b.disabled = false;
+                }
+            });
+            li.append(b);
+            muteList.append(li);
+        }
+    }
+
+    // The first click asks; a second one within 4 s does it
+    function confirmed(b, ask) {
+        const reset = () => { clearTimeout(Number(b.dataset.armed)); delete b.dataset.armed; b.textContent = b.dataset.label; b.classList.remove('armed'); };
+        if (b.dataset.armed) { reset(); return true; }
+        b.dataset.label = b.textContent;
+        b.textContent = ask;
+        b.classList.add('armed');
+        b.dataset.armed = String(setTimeout(reset, 4000));
+        return false;
+    }
+
+    async function deleteMessage(m, b) {
+        if (!confirmed(b, 'Delete?')) return;
+        b.disabled = true;
+        try {
+            const r = await modCall({ op: 'delete', id: m.id });
+            if (r.ok || r.status === 404) removeMessages([m.id]); // the stream says so too
+            else { setStatus(errorText(r, 'delete it')); b.disabled = false; }
+        } catch (e) {
+            setStatus("Couldn't delete it: check your connection.");
+            b.disabled = false;
+        }
+    }
+
+    function openMute(m, li) {
+        for (const f of list.querySelectorAll('.chat-mute-form')) f.remove();
+        const f = document.createElement('div');
+        f.className = 'chat-mute-form';
+        f.innerHTML = `<span class="chat-mute-q"></span>
+            <select class="chat-mute-for" aria-label="How long">
+                <option value="60">for 1 hour</option><option value="1440" selected>for 1 day</option>
+                <option value="10080">for 1 week</option><option value="43200">for 30 days</option>
+            </select>
+            <label class="chat-mute-purge"><input type="checkbox" checked> Remove their messages</label>
+            <span class="chat-mod-row"><button type="button" class="chat-small-btn danger chat-mute-go">Mute</button><button type="button" class="chat-small-btn chat-mute-cancel">Cancel</button></span>`;
+        f.querySelector('.chat-mute-q').textContent = `Mute ${m.name} #${m.tag}`;
+        li.append(f);
+        f.scrollIntoView({ block: 'nearest' });
+        f.querySelector('select').focus();
+    }
+
+    async function mute(m, li) {
+        const f = li.querySelector('.chat-mute-form');
+        if (!f) return;
+        const select = f.querySelector('select'), purge = f.querySelector('input').checked;
+        const controls = f.querySelectorAll('button, select, input');
+        for (const c of controls) c.disabled = true;
+        try {
+            const r = await modCall({ op: 'mute', tag: m.tag, name: m.name, minutes: Number(select.value), purge });
+            if (r.ok) {
+                f.remove();
+                const removed = Number.isSafeInteger(r.d.removed) && r.d.removed ? `, and removed ${plural(r.d.removed, 'message', 'messages')}` : '';
+                setStatus(`Muted ${m.name} #${m.tag} ${select.selectedOptions[0].textContent}${removed}.`, 'ok');
+                if (!modBox.hidden) showMutes(r.d.mutes);
+            } else {
+                setStatus(errorText(r, 'mute them'));
+                for (const c of controls) c.disabled = false;
+            }
+        } catch (e) {
+            setStatus("Couldn't mute them: check your connection.");
+            for (const c of controls) c.disabled = false;
+        }
+    }
+
+    list.addEventListener('click', e => {
+        const b = e.target.closest('button');
+        if (!b || !modKey) return;
+        const li = b.closest('.chat-msg');
+        const m = li && st.messages.find(x => x.id === Number(li.dataset.id));
+        if (!m) return;
+        if (b.classList.contains('chat-del')) deleteMessage(m, b);
+        else if (b.classList.contains('chat-mute')) openMute(m, li);
+        else if (b.classList.contains('chat-mute-go')) mute(m, li);
+        else if (b.classList.contains('chat-mute-cancel')) li.querySelector('.chat-mute-form')?.remove();
+    });
+    modBtn.addEventListener('click', () => (modBox.hidden ? openMod() : closeMod()));
+    modLogin.addEventListener('submit', e => { e.preventDefault(); signIn(modKeyInput.value); });
+    $('.chat-mod-cancel').addEventListener('click', () => { closeMod(); input.focus(); });
+    $('.chat-mod-out').addEventListener('click', () => { signOut(); input.focus(); });
+    clearBtn.addEventListener('click', async () => {
+        const n = st.messages.length;
+        if (!n && !clearBtn.dataset.armed) { setStatus('This room has no messages to clear.'); return; }
+        if (!confirmed(clearBtn, `Sure? Clear ${plural(n, 'message', 'messages')}`)) return;
+        clearBtn.disabled = true;
+        try {
+            const r = await modCall({ op: 'clear', room: st.room });
+            if (r.ok) setStatus(`Cleared ${plural(r.d.removed || 0, 'message', 'messages')} from this room.`, 'ok');
+            else setStatus(errorText(r, 'clear the room'));
+        } catch (e) {
+            setStatus("Couldn't clear the room: check your connection.");
+        } finally {
+            clearBtn.disabled = false;
+        }
+    });
+
     // ------------------------------------------------------------------------------------------------------- sending
     let sending = false;
     form.addEventListener('submit', async e => {
         e.preventDefault();
         if (sending) return;
+        // /mod signs in (or opens the moderator tools); it is never sent, with or without the key after it
+        const typed = input.value.trim();
+        if (/^\/mod(?:\s|$)/i.test(typed)) {
+            input.value = '';
+            const key = typed.slice(4).trim();
+            if (key) signIn(key); else openMod();
+            return;
+        }
         if (!nameRow.hidden) {
             const name = nameInput.value.trim();
             if (Array.from(name).length < NAME_MIN) {
@@ -454,7 +716,7 @@
     list.addEventListener('scroll', () => { if (nearEnd()) jumpBtn.hidden = true; });
     panel.addEventListener('keydown', e => {
         if (e.key !== 'Escape') return;
-        if (!roomsBox.hidden) { closeRooms(); roomBtn.focus(); } else if (document.body.classList.contains('chat-overlay')) setOpen(false, true);
+        if (!roomsBox.hidden) { closeRooms(); roomBtn.focus(); } else if (!modBox.hidden) { closeMod(); (modKey ? modBtn : input).focus(); } else if (document.body.classList.contains('chat-overlay')) setOpen(false, true);
     });
     window.addEventListener('resize', layout);
     function onMap(detail) {
@@ -466,8 +728,11 @@
     showName();
     showRoom();
     showOnline();
+    modBtn.hidden = !modKey;
     renderAll();
     layout();
     onMap(window.aoe2ChatMap);
     connect();
+    // A key kept from before: still the moderators' key? (A 401 signs out; no answer keeps it.)
+    if (modKey) modCall({ op: 'check' }).catch(() => { });
 })();

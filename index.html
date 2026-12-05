@@ -54,7 +54,7 @@
     </script>
 
     <!-- Styles (fonts are self-hosted from /fonts, see styles.css) -->
-    <link rel="stylesheet" href="/styles.css?v=44">
+    <link rel="stylesheet" href="/styles.css?v=45">
 </head>
 <body>
     <!-- Background Elements -->
@@ -435,7 +435,7 @@
                     <summary>Privacy and contact</summary>
                     <p>AoE2Lobby.online has no accounts and sets no cookies. What it stores in your browser stays there: your filter and view choices (<code>aoe2State</code>), the players you follow (<code>aoe2Follows</code>), your caster tools settings (<code>aoe2Caster</code>) and your chat name, room and whether the chat is open (<code>aoe2Chat</code>) in local storage, so they are still set on your next visit, and the games a tab has already alerted you about (<code>aoe2Alerted</code>, in session storage, gone when the tab closes). Clearing this site's data removes them all. Your follows are never sent to the server: the page fetches the list of games in progress and looks for the players you follow itself. Desktop notifications appear only after you allow them in your browser. A replay file you drop into the replay viewer, or a savegame folder you let it read to follow a game, is read in your browser and never sent anywhere. <strong>Watch this game</strong> asks our server to fetch that game's official replay, which it keeps in memory for up to 30 minutes, so people opening the same game share one download. A player search sends the name you type to the game's public match history, and the answer is kept in memory for a minute. A game shared live is held in memory while it runs and for 10 minutes after. Visits are counted with Cloudflare Web Analytics, which is cookieless.</p>
                     <p>Player names, ratings and Steam links come from the sources above: the game's public lobby service and the source. Results and rating changes of finished games come from the game's public match history. The server keeps player profiles in memory for up to a day after a player was last seen in a lobby, plus a file with the current lobby list that is overwritten every few seconds. For the <strong>Maps</strong> tab and the map pages, it also keeps a database of which players were seen in each map's lobbies, how many times and when last, with each player's name, Steam link and ratings as last seen. That database is kept with no time limit. Games in progress, and games that ended in the last 2 hours, are also kept in memory and in a file on the server (so a restart keeps them), with their players' names, countries, Steam links, ratings and results, and each one's match page shows them for that time. Its access logs keep visitors' IP addresses masked (the last part removed) for 30 days.</p>
-                    <p>Chat messages are public: anyone on the site can read them, with the name you picked, a short tag and the time sent. The server keeps the last 100 messages of each room for up to 7 days, in memory and in a file (so a restart keeps them). The tag is 4 characters made from your IP address with a secret key: too short to tell your address from, and nothing longer is kept. Your address itself is never stored; it is only held in memory while you're connected and for up to two minutes after you send a message, to limit how fast messages can be sent. Someone who abuses the chat can be muted by their tag.</p>
+                    <p>Chat messages are public: anyone on the site can read them, with the name you picked, a short tag and the time sent. The server keeps the last 100 messages of each room for up to 7 days, in memory and in a file (so a restart keeps them). The tag is 4 characters made from your IP address with a secret key: too short to tell your address from, and nothing longer is kept. Your address itself is never stored; it is only held in memory while you're connected and for up to two minutes after you send a message, to limit how fast messages can be sent. Moderators can delete messages, and mute someone who abuses the chat by their tag.</p>
                     <p>Contact details, including how to ask for something to be removed, will be added here.</p>
                 </details>
             </section>
@@ -444,7 +444,7 @@
 
     <!-- Scripts -->
     <script src="/app.js?v=64"></script>
-    <script src="/chat.js?v=1" defer></script>
+    <script src="/chat.js?v=2" defer></script>
     <!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "f2cacd7749024f8ba136403fdf2d8b78"}'></script><!-- End Cloudflare Web Analytics -->
 </body>
 </html>
