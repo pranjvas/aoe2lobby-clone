@@ -745,6 +745,7 @@ function setupEventListeners() {
         state.mapsRecent = [state.mapsMap, ...state.mapsRecent.filter(m => m !== state.mapsMap)].slice(0, MAPS_RECENT_MAX);
         fillMapSelect(); // the choice moves to the top of Recent
         saveState();
+        announceMapToChat();
         fetchMapPlayers();
     });
     const mapsElo = document.getElementById('mapsEloType');
@@ -1331,8 +1332,18 @@ function rememberView(view) {
     saveState();
 }
 
+// The live chat (chat.js) offers the room of the map the Maps view shows: a map's room is named like its page
+// (/maps/<slug>). Also kept on window, for a chat that starts after this has run.
+function announceMapToChat() {
+    const m = state.currentView === 'maps' ? mapList.find(x => x.name === state.mapsMap) : null;
+    const room = m && m.page ? decodeURIComponent(m.page.slice('/maps/'.length)) : null;
+    window.aoe2ChatMap = room ? { room, name: m.name } : null;
+    document.dispatchEvent(new CustomEvent('aoe2:map', { detail: window.aoe2ChatMap }));
+}
+
 function showView(view) {
     state.currentView = view;
+    announceMapToChat();
     markViewButton(view);
     for (const [name, v] of Object.entries(VIEWS)) {
         const on = name === view;
@@ -1387,6 +1398,7 @@ async function fetchMaps() {
         const listed = name => mapList.some(m => m.name === name);
         if (!listed(state.mapsMap)) state.mapsMap = state.mapsRecent.find(listed) || mapList[0]?.name || '';
         fillMapSelect();
+        announceMapToChat();
         if (state.mapsMap) await fetchMapPlayers();
         else { mapPlayers = []; mapPlayersMap = mapPlayersKey = null; mapPlayersMatched = 0; }
     } catch (e) {

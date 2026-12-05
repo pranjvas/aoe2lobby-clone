@@ -3,8 +3,8 @@
 #   bash deploy/push.sh
 # Only HEAD is shipped, so the script refuses to run while a deployed file has uncommitted changes
 # (ALLOW_DIRTY=1 overrides). Scraped data, map_names.json, relic_codes.json (and the older relic_map_ids.json), the games in
-# progress (live_games.json), the players' ratings (profile_cache.json) and the map history (map_history.sqlite) on the
-# server are kept.
+# progress (live_games.json), the players' ratings (profile_cache.json), the map history (map_history.sqlite) and the
+# chat's messages (chat_history.json) on the server are kept.
 # Needs pm2 running under systemd on the server (pm2-aoe2.service, see DEPLOY.md).
 set -euo pipefail
 
@@ -15,8 +15,8 @@ SSH_OPTS=(-i "$KEY" -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o Connec
 # Only what the server runs (the repo also tracks old debugging scripts that are never deployed).
 # deploy/setup.sh copies the same list on a fresh server: keep the two in sync.
 FILES=(
-  package.json package-lock.json ecosystem.config.js server.js scraper.js map-history.js map-pages.js
-  index.html app.js styles.css overlay.html overlay.js overlay.css civ-info.json fonts table-sort.js
+  package.json package-lock.json ecosystem.config.js server.js scraper.js map-history.js map-pages.js chat-server.js
+  index.html app.js styles.css overlay.html overlay.js overlay.css civ-info.json fonts table-sort.js chat.js
   replay.html replay.js replay.css replay-parse.js replay-worker.js replay-data.json
   favicon.png favicon-32.png apple-touch-icon.png icon-192.png icon-512.png og-image.png
   site.webmanifest robots.txt 7e7c007e5148f7d5a2953120e8410d70.txt pv-mods.json mod-thumbs
@@ -59,7 +59,7 @@ INSTALL='
   tar -xzf /root/aoe2lobby-release.tar.gz -C /root/aoe2lobby
   cd /root/aoe2lobby
   { test -f server.js && test -f package.json; } || { echo "Release is incomplete" >&2; exit 3; }
-  { node --check server.js && node --check scraper.js && node --check map-history.js && node --check app.js && node --check overlay.js && node --check replay.js && node --check replay-parse.js && node --check replay-worker.js && node --check table-sort.js; } || exit 3
+  { node --check server.js && node --check scraper.js && node --check map-history.js && node --check app.js && node --check overlay.js && node --check replay.js && node --check replay-parse.js && node --check replay-worker.js && node --check table-sort.js && node --check chat-server.js && node --check chat.js; } || exit 3
   # caddy validate opens the access log as root: create it as caddy first, or Caddy could not write it
   [ -e /var/log/caddy/access.log ] || install -o caddy -g caddy -m 600 /dev/null /var/log/caddy/access.log
   caddy validate --adapter caddyfile --config /root/aoe2lobby/deploy/Caddyfile || exit 3
@@ -72,6 +72,7 @@ INSTALL='
     --exclude /relic_map_ids.json --exclude "/relic_map_ids.json.*.tmp" --exclude /relic_codes.json --exclude "/relic_codes.json.*.tmp" \
     --exclude /live_games.json --exclude "/live_games.json.*.tmp" \
     --exclude /profile_cache.json --exclude "/profile_cache.json.*.tmp" \
+    --exclude /chat_history.json --exclude "/chat_history.json.*.tmp" \
     /root/aoe2lobby/ /opt/aoe2lobby/
   chown -R aoe2:aoe2 /opt/aoe2lobby
   install -o root -g root -m 644 /root/aoe2lobby/deploy/Caddyfile /etc/caddy/Caddyfile

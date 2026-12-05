@@ -33,6 +33,8 @@ aoe2lobby.online {
 			}
 		}
 	}
+	# The chat's moderation endpoint answers only on the server itself (curl 127.0.0.1:3002); the app checks too
+	respond /api/chat/admin* 404
 	# Retry while the app restarts during a deploy instead of returning 502
 	reverse_proxy 127.0.0.1:3002 {
 		lb_try_duration 5s

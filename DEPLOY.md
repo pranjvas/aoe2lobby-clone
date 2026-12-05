@@ -43,6 +43,20 @@ from pv's My Mods page on ageofempires.com.
 Both name the page version (`app.js?v=` in `index.html`). A page opened before a deploy sees a different one when its
 stream reconnects after the restart and reloads itself, so bump `?v=` whenever `app.js` changes.
 
+The live chat (`chat-server.js`, with the panel in `chat.js`) has an "All players" room and one room per map, named by the
+map pages' slugs; the home page and the map pages load it. Messages arrive over a stream (`/api/chat/stream?room=`) and are
+sent with `POST /api/chat`. The last 100 messages of each room, for up to 7 days, are kept in `chat_history.json` (kept by
+deploys) with the key that makes each sender's 4-character tag, and any mutes. To moderate, on the server (the Caddyfile
+refuses this path from outside, and the app answers it only without a proxy):
+
+```bash
+curl -s 127.0.0.1:3002/api/chat/admin -d '{"op":"recent","n":30}'                       # the latest messages, with ids and tags
+curl -s 127.0.0.1:3002/api/chat/admin -d '{"op":"delete","id":123}'                     # remove one message
+curl -s 127.0.0.1:3002/api/chat/admin -d '{"op":"mute","tag":"ab12","minutes":1440,"purge":true}'  # mute a tag (and remove its messages)
+curl -s 127.0.0.1:3002/api/chat/admin -d '{"op":"unmute","tag":"ab12"}'
+curl -s 127.0.0.1:3002/api/chat/admin -d '{"op":"clear","room":"arabia"}'               # empty a room
+```
+
 `server.js` serves both `/api/lobbies` and the frontend (only the whitelisted runtime files: `index.html`,
 `app.js`, `styles.css`, `fonts/`, favicons and icons, `robots.txt`, ...) and the pages it builds (`/maps/`, the sitemap), so `fe_server.js`
 and `cloudflared.exe` are no longer used. Fonts are self-hosted; no requests go to Google Fonts.
@@ -132,7 +146,8 @@ changes (`ALLOW_DIRTY=1 bash deploy/push.sh` overrides this and still ships HEAD
    `scraper.js` and `app.js`, and `caddy validate` on the Caddyfile;
 3. requires `pm2-aoe2.service` to be active;
 4. syncs the files into `/opt/aoe2lobby` with `rsync --delete`, which removes files that are no longer shipped
-   but keeps `node_modules/`, `map_names.json` and the scraped `scraped_*_v2.json` data;
+   but keeps `node_modules/`, `map_names.json`, the scraped `scraped_*_v2.json` data and the other data files
+   (`live_games.json`, `profile_cache.json`, `relic_codes.json`, `map_history.sqlite`, `chat_history.json`);
 5. runs `npm install --omit=dev` only when `package-lock.json` changed;
 6. installs the Caddyfile as root (`root:root`, 644) and reloads Caddy (restarts it if the reload fails);
 7. reloads pm2, waits up to 15 s for the server to answer on `127.0.0.1:3002` (printing its logs if it does

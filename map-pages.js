@@ -89,9 +89,13 @@ const MODS_ICON = '<svg class="nav-mods-icon" viewBox="0 0 24 24" aria-hidden="t
 // Click-to-sort headings for tables marked data-sortable (see table-sort.js; a file because the site's
 // Content-Security-Policy allows no inline script)
 const SORT_SCRIPT = '<script src="/table-sort.js?v=1" defer></script>';
+// The live chat panel (chat.js, as index.html loads it); a map's page opens that map's room
+const CHAT_SRC = '/chat.js?v=1';
+const chatScript = chat => !chat ? '' : `    <script src="${CHAT_SRC}" defer${chat.room ? ` data-room="${esc(chat.room)}" data-room-name="${esc(chat.name)}"` : ''}></script>\n`;
 
-// The page around the content: the site's header, stylesheet, icons, preview tags and analytics
-function page({ title, description, path, indexable, jsonLd, body, stylesHref }) {
+// The page around the content: the site's header, stylesheet, icons, preview tags and analytics. chat: the live chat
+// panel ({} for its usual room, { room, name } for a map's), or none.
+function page({ title, description, path, indexable, jsonLd, body, stylesHref, chat }) {
     const url = SITE_URL + path;
     return `<!DOCTYPE html>
 <html lang="en">
@@ -138,7 +142,7 @@ ${body}
             <p>${SITE_NAME} is a fan-made site and isn't affiliated with Microsoft, Xbox Game Studios, World's Edge or Forgotten Empires.</p>
         </footer>
     </div>
-${body.includes('data-sortable') ? SORT_SCRIPT + '\n' : ''}    <!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "f2cacd7749024f8ba136403fdf2d8b78"}'></script><!-- End Cloudflare Web Analytics -->
+${body.includes('data-sortable') ? SORT_SCRIPT + '\n' : ''}${chatScript(chat)}    <!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "f2cacd7749024f8ba136403fdf2d8b78"}'></script><!-- End Cloudflare Web Analytics -->
 </body>
 </html>
 `;
@@ -192,7 +196,8 @@ ${rows}
         indexable: true,
         jsonLd: { '@context': 'https://schema.org', '@graph': [crumbs.jsonLd, { '@type': 'CollectionPage', name: 'Age of Empires II maps in custom lobbies', url: `${SITE_URL}/maps/` }] },
         body,
-        stylesHref
+        stylesHref,
+        chat: {}
     });
 }
 
@@ -300,7 +305,8 @@ ${playersSection}
         indexable: isIndexable(map),
         jsonLd: { '@context': 'https://schema.org', '@graph': [crumbs.jsonLd] },
         body,
-        stylesHref
+        stylesHref,
+        chat: { room: slug, name: map.name } // the map's own chat room
     });
 }
 

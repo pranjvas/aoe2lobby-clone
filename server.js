@@ -21,6 +21,7 @@ const PUBLIC_FILES = new Set([
     '/replay.js', '/replay.css', '/replay-parse.js', '/replay-worker.js', '/replay-data.json', // the replay viewer (/replay)
     '/favicon-32.png', '/apple-touch-icon.png', '/icon-192.png', '/icon-512.png', '/og-image.png', '/site.webmanifest',
     '/table-sort.js', // the maps pages' sortable tables
+    '/chat.js', // the live chat panel (chat-server.js serves its rooms)
     '/robots.txt', // the sitemap is built by serveSitemap
     '/fonts/cinzel-variable.woff2', '/fonts/outfit-variable.woff2', '/fonts/cinzel-ext.woff2', '/fonts/outfit-ext.woff2', '/fonts/OFL.txt', // self-hosted fonts
     '/7e7c007e5148f7d5a2953120e8410d70.txt' // IndexNow key (lets Bing/Yandex accept our URL submissions)
@@ -3617,6 +3618,26 @@ function mapSlugs() {
     return { maps, bySlug: slugsCache.bySlug, slugOf: slugsCache.slugOf };
 }
 
+// --- Live chat (chat-server.js): an "All players" room and one per map, named by the map pages' slugs --------------
+// Open lobbies per map name in the last list built, for the chat's list of rooms
+let chatLobbyMaps = { at: -1, counts: new Map() };
+function lobbyMapCounts() {
+    if (chatLobbyMaps.at !== lobbiesCache.at) {
+        const counts = new Map();
+        try {
+            for (const l of JSON.parse(lobbiesCache.body || '{}').matches || []) {
+                if (l && typeof l.map === 'string') counts.set(l.map, (counts.get(l.map) || 0) + 1);
+            }
+        } catch (e) { }
+        chatLobbyMaps = { at: lobbiesCache.at, counts };
+    }
+    return chatLobbyMaps.counts;
+}
+const chat = require('./chat-server').create({
+    file: path.join(__dirname, 'chat_history.json'), clientIp, readBody, liveMaps: lobbyMapCounts,
+    maps: () => { try { return mapSlugs(); } catch (e) { return { bySlug: new Map() }; } } // map history unavailable: global only
+});
+
 // The lobby list as the home page last got it, rebuilt first when it is over a minute old (nobody on the site)
 let lobbyListParsed = { at: -1, list: [] };
 async function currentLobbyList() {
@@ -3739,9 +3760,11 @@ async function handleRequest(req, res) {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
 
     // Read-only site: anything but GET/HEAD is refused before routing (so it can't trigger a rebuild), apart from the
-    // keyed live relay
+    // keyed live relay and the chat's messages
     const pathname = req.url.split('?')[0];
     const query = new URLSearchParams(req.url.split('?')[1] || '');
+    // The live chat: its stream and room list, and sending a message (POST)
+    if (pathname.startsWith('/api/chat') && await chat.handle(req, res, pathname, query)) return;
     if (req.method === 'POST' && pathname.startsWith('/api/live/') && isMatchId(pathname.slice('/api/live/'.length))) {
         const at = query.has('at') ? Number(query.get('at')) : -1;
         if (!Number.isSafeInteger(at) || at < 0) { res.writeHead(400); res.end(); return; }
@@ -3969,6 +3992,7 @@ setInterval(saveProfileCache, PROFILE_SAVE_EVERY_MS).unref();
 // for the next process.
 function shutdown() {
     for (const res of streamClients.keys()) res.end();
+    chat.shutdown(); // ends the chat streams and saves the history
     clearTimeout(lobbyLoopTimer);
     saveLiveGames(true);
     saveProfileCache();
