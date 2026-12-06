@@ -43,3 +43,6 @@ tools/spectate-remote/.bar-position
 
 # The chat moderators' key, copied from the server (~/.aoe2lobby-chat-mod-key) to sign in with /mod
 chat-mod-key.txt
+
+# The promo video, screenshots and post draft made by tools/promo-video
+/promo/
