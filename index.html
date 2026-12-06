@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AoE2Lobby.online – Live Age of Empires II Lobby Browser</title>
-    <meta name="description" content="Live Age of Empires II: DE lobbies with every player's ELO. Filter by map, mods, treaty, starting age and resources, then join in one click.">
+    <title>AoE2 Lobby Browser – Live Age of Empires 2 Lobbies | AoE2Lobby.online</title>
+    <meta name="description" content="Live AoE2 lobby browser and lobby finder: every open Age of Empires 2: DE lobby with each player's ELO. Filter by map, mods, treaty, starting age and resources, then join in one click.">
     <link rel="canonical" href="https://aoe2lobby.online/">
     <meta name="robots" content="index, follow, max-image-preview:large">
     <meta name="theme-color" content="#0d1117">
@@ -17,13 +17,13 @@
     <!-- Link previews (Discord, Steam, Reddit, X) -->
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="AoE2Lobby.online">
-    <meta property="og:title" content="AoE2Lobby.online – Live Age of Empires II Lobby Browser">
-    <meta property="og:description" content="Live AoE2: DE lobbies with ELO, treaty, starting age, resources and mod filters. Join in one click.">
+    <meta property="og:title" content="AoE2 Lobby Browser – Live Age of Empires 2 Lobbies | AoE2Lobby.online">
+    <meta property="og:description" content="Live AoE2 lobby browser and lobby finder: every open Age of Empires 2: DE lobby with ELO, treaty, starting age, resources and mod filters. Join in one click.">
     <meta property="og:url" content="https://aoe2lobby.online/">
     <meta property="og:image" content="https://aoe2lobby.online/og-image.png">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
-    <meta property="og:image:alt" content="AoE2Lobby.online – live Age of Empires II lobby browser">
+    <meta property="og:image:alt" content="AoE2Lobby.online – live AoE2 lobby browser">
     <meta name="twitter:card" content="summary_large_image">
 
     <script type="application/ld+json">
@@ -35,12 +35,13 @@
                 "@id": "https://aoe2lobby.online/#website",
                 "url": "https://aoe2lobby.online/",
                 "name": "AoE2Lobby.online",
-                "alternateName": "AoE2 Lobby Browser",
-                "description": "Live lobby browser for Age of Empires II: Definitive Edition."
+                "alternateName": ["AoE2Lobby Online", "AoE2 Lobby Browser"],
+                "description": "Live lobby browser and lobby finder for Age of Empires II (AoE2): Definitive Edition."
             },
             {
                 "@type": "WebApplication",
                 "name": "AoE2 Lobby Browser",
+                "alternateName": "AoE2 Lobby Finder",
                 "url": "https://aoe2lobby.online/",
                 "applicationCategory": "GameApplication",
                 "operatingSystem": "Any (web browser)",
@@ -54,7 +55,7 @@
     </script>
 
     <!-- Styles (fonts are self-hosted from /fonts, see styles.css) -->
-    <link rel="stylesheet" href="/styles.css?v=45">
+    <link rel="stylesheet" href="/styles.css?v=46">
 </head>
 <body>
     <!-- Background Elements -->
@@ -67,7 +68,7 @@
         <header class="navbar">
             <div class="nav-logo">
                 <span class="logo-icon">🛡️</span>
-                <h1>AoE2<span>Lobby</span> <small class="nav-tagline">Live Age of Empires II lobby browser</small></h1>
+                <h1>AoE2<span>Lobby</span> <small class="nav-tagline">Live AoE2 lobby browser &amp; lobby finder</small></h1>
             </div>
             <!-- pv's mods have a page of their own (/mods, built by the server) -->
             <a class="nav-mods-link" href="/mods"><svg class="nav-mods-icon" viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="navModsGold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f8e39a"/><stop offset=".55" stop-color="#d4af37"/><stop offset="1" stop-color="#8f6a1c"/></linearGradient></defs><path fill="url(#navModsGold)" stroke="#5a4210" stroke-width=".6" d="M10 3.5a2 2 0 0 1 4 0V5h4a1 1 0 0 1 1 1v4h1.5a2 2 0 0 1 0 4H19v4a1 1 0 0 1-1 1h-4v-1.5a2 2 0 0 0-4 0V19H6a1 1 0 0 1-1-1v-4h1.5a2 2 0 0 0 0-4H5V6a1 1 0 0 1 1-1h4z"/></svg><span>Mods</span></a>
@@ -239,7 +240,8 @@
 
             <!-- Lobby Grid -->
             <section class="lobby-grid" id="lobbyGrid">
-                <!-- Lobbies will be injected here by app.js -->
+                <!-- Lobbies will be injected here by app.js; until then the server puts its snapshot here -->
+<!-- lobby-snapshot -->
             </section>
 
             <!-- Player Grid -->
@@ -379,8 +381,8 @@
 
             <!-- About + FAQ: plain text so search engines and new visitors know what the page does -->
             <section class="about-section glass-panel" id="about">
-                <h2>Find Age of Empires II: DE lobbies faster</h2>
-                <p>AoE2Lobby.online lists every open Age of Empires II: Definitive Edition multiplayer lobby as it happens, with each player's ELO, games played and win rate. Filter by game mode, map, minimum ELO, mods, treaty length, starting age and starting resources to skip the games you don't want, like Dark Age starts or low-resource lobbies, then join straight from your browser.</p>
+                <h2>AoE2 lobby browser and lobby finder</h2>
+                <p>AoE2Lobby.online lists every open Age of Empires 2 (AoE2): Definitive Edition multiplayer lobby as it happens, with each player's ELO, games played and win rate. Filter by game mode, map, minimum ELO, mods, treaty length, starting age and starting resources to skip the games you don't want, like Dark Age starts or low-resource lobbies, then join straight from your browser. Looking for treaty games? The <a href="/treaty-lobbies">AoE2 treaty lobbies</a> page lists the ones open now.</p>
 
                 <h2>Who plays which map</h2>
                 <p>The <strong>Maps</strong> tab lists the players who keep joining a map's lobbies, with their ratings and win rates, and shows who is in a lobby now. Each busy map has a page of its own<!-- popular-maps -->; <a href="/maps/">see every map</a>.</p>
@@ -410,6 +412,10 @@
                 <details>
                     <summary>Which ELO is shown for each player?</summary>
                     <p>By default the Unranked rating is shown, the same default the source uses. Use <strong>Elo Type</strong> to switch to Random Map 1v1, Random Map Team, Empire Wars 1v1 or Empire Wars Team, or to Auto, which picks the ladder that matches the lobby. A game's own page (<strong>Details</strong>) always shows the ratings of the game's own ladder, named at the top of the page. Quick Play has a rating of its own that the live data doesn't include, so Quick Play games show no ratings there.</p>
+                </details>
+                <details>
+                    <summary>Where can I find treaty lobbies?</summary>
+                    <p>The <a href="/treaty-lobbies">treaty lobbies</a> page lists every open lobby with a treaty, with its length, map, starting age and resources. In the live list, set <strong>Treaty</strong> to "Has Treaty" (or open <a href="/?treaty=any">this link</a>); each card shows the treaty length in minutes.</p>
                 </details>
                 <details>
                     <summary>Can I hide Dark Age or low-resource lobbies?</summary>
@@ -443,7 +449,7 @@
     </div>
 
     <!-- Scripts -->
-    <script src="/app.js?v=64"></script>
+    <script src="/app.js?v=65"></script>
     <script src="/chat.js?v=2" defer></script>
     <!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "f2cacd7749024f8ba136403fdf2d8b78"}'></script><!-- End Cloudflare Web Analytics -->
 </body>

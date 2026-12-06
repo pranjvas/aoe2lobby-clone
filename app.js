@@ -50,6 +50,13 @@ if (linkedMap && linkedMap.length <= 120) {
     state.mapsMap = linkedMap;
     history.replaceState(null, '', '/' + location.hash);
 }
+// The treaty page's link (/?treaty=any) opens the lobby list with Treaty set to "Has Treaty"
+const linkedTreaty = location.pathname === '/' ? new URLSearchParams(location.search).get('treaty') : null;
+if (linkedTreaty === 'any' || linkedTreaty === 'none') {
+    state.currentView = 'lobbies';
+    state.treaty = linkedTreaty;
+    history.replaceState(null, '', '/' + location.hash);
+}
 
 // Filters that narrow the lobby list: [state key, DOM select id or null, label]
 const LOBBY_FILTERS = [
@@ -864,7 +871,8 @@ function applyFiltersAndRender() {
     if (clearBtn) clearBtn.hidden = state.currentView !== 'lobbies' || activeLobbyFilters().length === 0;
     if (state.currentView === 'lobbies') {
         const filteredLobbies = filterLobbies();
-        itemCount.textContent = filteredLobbies.length;
+        // Until the first list arrives, the count is the server's, for its snapshot cards
+        if (!(isInitialLoad && hasLobbySnapshot())) itemCount.textContent = filteredLobbies.length;
         renderLobbies(filteredLobbies);
     } else if (state.currentView === 'spectate') {
         const games = filterSpectate();
@@ -1174,10 +1182,16 @@ function lobbyCardHtml(lobby) {
     `;
 }
 
+// The server's snapshot of the lobby list (simple cards it puts in index.html): shown until the first list arrives
+function hasLobbySnapshot() {
+    return !!lobbyGrid.querySelector('.ssr-card');
+}
+
 function renderLobbies(filteredLobbies) {
     let emptyState = document.getElementById('emptyState');
     
     if (isInitialLoad) {
+        if (hasLobbySnapshot()) return;
         lobbyGrid.innerHTML = `
             <div class="loader-container">
                 <div class="spinner"></div>
@@ -1186,6 +1200,8 @@ function renderLobbies(filteredLobbies) {
         `;
         return;
     }
+    // The first list: this page's own cards replace the server's snapshot
+    lobbyGrid.querySelectorAll('.ssr-card').forEach(node => node.remove());
 
     if(filteredLobbies.length === 0) {
         if(!emptyState) {

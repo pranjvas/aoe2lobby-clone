@@ -130,7 +130,7 @@ function page({ title, description, path, indexable, jsonLd, body, stylesHref, c
         <header class="navbar">
             <a class="nav-logo nav-home" href="/">
                 <span class="logo-icon">🛡️</span>
-                <span class="nav-brand">AoE2<span>Lobby</span> <small class="nav-tagline">Live Age of Empires II lobby browser</small></span>
+                <span class="nav-brand">AoE2<span>Lobby</span> <small class="nav-tagline">Live AoE2 lobby browser &amp; lobby finder</small></span>
             </a>
             <a class="nav-mods-link${path === '/mods' ? ' is-current' : ''}" href="/mods"${path === '/mods' ? ' aria-current="page"' : ''}>${MODS_ICON}<span>Mods</span></a>
         </header>
@@ -138,7 +138,7 @@ function page({ title, description, path, indexable, jsonLd, body, stylesHref, c
 ${body}
         </main>
         <footer class="seo-footer">
-            <p><a href="/">Live lobbies</a> · <a href="/maps/">Maps</a> · <a href="/replay">Replay viewer</a> · <a href="/mods">Mods</a></p>
+            <p><a href="/">Live lobbies</a> · <a href="/treaty-lobbies">Treaty lobbies</a> · <a href="/maps/">Maps</a> · <a href="/replay">Replay viewer</a> · <a href="/mods">Mods</a></p>
             <p>${SITE_NAME} is a fan-made site and isn't affiliated with Microsoft, Xbox Game Studios, World's Edge or Forgotten Empires.</p>
         </footer>
     </div>
@@ -201,22 +201,214 @@ ${rows}
     });
 }
 
-// One open lobby on the map, as a list item
-function lobbyItem(l, isMatchId) {
-    const players = Array.isArray(l.players) ? l.players : [];
+// A lobby's title as the lobby list shows it: one whose UTF-8 bytes arrived as Latin-1 characters is read again as UTF-8,
+// as app.js does with decodeURIComponent(escape(title))
+function lobbyTitle(raw) {
+    let title = typeof raw === 'string' && raw ? raw : 'Age of Empires II Game';
+    if (/[\x80-\xff]/.test(title) && /^[\x00-\xff]*$/.test(title)) {
+        try { title = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(title, 'latin1')); } catch (e) { }
+    }
+    return title;
+}
+
+// A lobby's people: [players in it, joinable slots, AI slots]. maxPlayers counts only joinable slots, as in app.js
+function lobbySlots(l) {
+    const players = Array.isArray(l.players) ? l.players.filter(p => p && typeof p === 'object') : [];
+    return [players, Number(l.maxPlayers) || 8, Number(l.aiSlots) || 0];
+}
+
+// One open lobby on the map, as a list item. extra: more facts (already HTML) put before the host
+function lobbyItem(l, isMatchId, extra = []) {
+    const [players, max, ai] = lobbySlots(l);
     const host = players[0]?.name;
-    const filled = players.length + (Number(l.aiSlots) || 0);
-    const max = Number(l.maxPlayers) || 8;
     const facts = [
+        ...extra,
         host ? `host ${esc(host)}` : '',
-        `${filled}/${max} players`,
+        `${players.length}/${max} players${ai ? ` + ${ai} AI` : ''}`,
         l.matchType && l.matchType !== 'Unknown' ? esc(l.matchType) : '',
         l.server ? esc(l.server) : ''
     ].filter(Boolean).join(' · ');
     const action = l.isPasswordProtected ? '<span class="seo-tag">Password</span>'
-        : filled >= max ? '<span class="seo-tag">Full</span>'
+        : players.length >= max ? '<span class="seo-tag">Full</span>'
         : isMatchId(String(l.id)) ? `<a class="seo-join" href="aoe2de://0/${esc(l.id)}">Join</a>` : '';
-    return `                    <li><span class="seo-lobby-title">${esc(clip(l.title || 'Age of Empires II Game', 80))}</span> <span class="seo-lobby-facts">${facts}</span> ${action}</li>`;
+    return `                    <li><span class="seo-lobby-title">${esc(clip(lobbyTitle(l.title), 80))}</span> <span class="seo-lobby-facts">${facts}</span> ${action}</li>`;
+}
+
+// --- The home page's lobby snapshot ------------------------------------------------------------------------------------
+// The lobby grid as the server last saw it, so the page has its lobbies before the script runs, and search engines (which
+// may not fetch /api/) see them too. The cards use app.js's card classes; app.js keeps them until its first list arrives
+// and then replaces them with its own cards.
+const HOME_LOBBIES = 24;
+
+// A lobby's map and game type as app.js names them (parseRelicLobby)
+function lobbyMapName(l) {
+    const map = typeof l.map === 'string' && l.map ? l.map : 'Unknown Map';
+    return ['my map', 'custom map'].includes(map.toLowerCase()) ? 'Custom Scenario' : map;
+}
+function lobbyGameType(l, title) {
+    const t = title.toLowerCase();
+    const matchType = typeof l.matchType === 'string' && l.matchType && l.matchType !== 'Unknown' ? l.matchType : null;
+    if (matchType === 'Custom Scenario') return 'Custom';
+    if (matchType) return matchType;
+    return t.includes('empire') ? 'Empire Wars' : t.includes('death') ? 'Death Match' : 'Random Map';
+}
+function mapIcon(map) {
+    const m = map.toLowerCase();
+    return m.includes('arena') ? '&#x1F3F0;' : m.includes('nomad') ? '&#x26FA;' : m.includes('black forest') ? '&#x1F332;'
+        : m.includes('arabia') ? '&#x1F3DC;' : '&#x1F5FA;';
+}
+// A setting worth showing: text or a number, not "Unknown"
+const known = v => (typeof v === 'string' || typeof v === 'number') && v !== '' && v !== 'Unknown' ? String(v) : null;
+const treatyMinutes = l => parseInt(l.treaty, 10) || 0;
+
+// mapLink: lower-case map name -> its page's path, for the maps that have an indexed page
+function mapNameHtml(map, mapLink) {
+    const href = mapLink && mapLink.get(map.toLowerCase());
+    return href ? `<a href="${esc(href)}">${esc(map)}</a>` : esc(map);
+}
+
+function snapshotCard(l, mapLink, isMatchId) {
+    const title = lobbyTitle(l.title);
+    const map = lobbyMapName(l);
+    const [players, max, ai] = lobbySlots(l);
+    const host = players[0]?.name || 'Unknown';
+    const joinable = !l.isPlaying && isMatchId(String(l.id));
+    const badge = (cls, text, tip) => `<span class="badge ${cls}"${tip ? ` title="${tip}"` : ''}>${text}</span>`;
+    const age = known(l.startingAge), res = known(l.resources), treaty = treatyMinutes(l);
+    const tags = [
+        l.isPasswordProtected ? badge('password-badge', '&#x1F511; Password') : '',
+        known(l.matchType) ? badge('match-type-badge', esc(l.matchType)) : '',
+        known(l.mapSize) ? badge('map-size-badge', `&#x1F5FA; ${esc(l.mapSize)}`, 'Map Size') : '',
+        known(l.population) ? badge('pop-badge', `&#x1F465; ${esc(l.population)}`, 'Population') : '',
+        known(l.speed) ? badge('speed-badge', `&#x23E9; ${esc(l.speed)}`, 'Speed') : '',
+        badge('mod-info-badge', `&#x2699; ${esc(known(l.modInfo) || 'No Mods')}`, 'Mod Info'),
+        treaty > 0 ? badge('treaty-badge', `&#x1F91D; Treaty ${treaty} min`, 'Treaty Length') : '',
+        age ? badge(`age-badge${age !== 'Standard' && age !== 'Dark Age' ? ' custom-setting' : ''}`, `&#x1F3F0; ${age === 'Standard' ? 'Standard Age' : esc(age)}`, 'Starting Age') : '',
+        res ? badge(`resources-badge${res !== 'Standard' && res !== 'Low' ? ' custom-setting' : ''}`, `&#x1FA99; ${res === 'Standard' ? 'Standard Res' : esc(res) + ' Res'}`, 'Starting Resources') : ''
+    ].filter(Boolean).join('');
+    const fill = Math.min(100, Math.round(players.length / max * 100));
+    return `<div class="lobby-card ssr-card">
+    <div class="card-header">
+        <div class="host-info">
+            <div class="host-name"><span class="host-label">${esc(host)}</span></div>
+            <div class="game-title" title="${esc(title)}">${esc(title)}</div>
+        </div>
+        <div class="server-badge">${l.isPlaying ? '<span style="color: #d4af37">&#x1F512; Full</span>' : '<span style="color: #2ea043">&#x23F3; Waiting</span>'} ${esc(l.server || '')}</div>
+    </div>
+    <div class="card-body">
+        <div class="map-icon-wrapper" style="position: relative;"><div class="map-icon">${mapIcon(map)}</div></div>
+        <div class="game-details">
+            <div class="detail-row"><span class="detail-icon" style="opacity: 0.7;">⚔️</span> <span style="font-weight: 500;">${esc(lobbyGameType(l, title))}</span></div>
+            <div class="detail-row"><span class="detail-icon" style="opacity: 0.7;">🗺️</span> <span style="font-weight: 500;">${mapNameHtml(map, mapLink)}</span></div>
+            <div class="tags-row">${tags}</div>
+        </div>
+    </div>
+    <div class="card-footer">
+        <div class="players-count">
+            <span class="players-count-text">&#x1F464; ${players.length}/${max}${ai ? ` <span class="ai-count" title="Slots filled by AI">· ${ai} AI</span>` : ''}</span>
+            <div class="fill-bar"><div class="fill-progress" style="width: ${fill}%"></div></div>
+        </div>
+        ${joinable ? `<a href="aoe2de://0/${esc(l.id)}" class="btn-join">Join Game</a>` : `<a href="#" class="btn-join disabled">${l.isPlaying ? 'Lobby Full' : 'Cannot Join'}</a>`}
+    </div>
+</div>`;
+}
+
+// list: the current lobby list (/api/lobbies' matches). Open lobbies first, at most `max`, in the list's own order
+function lobbySnapshotHtml(list, { mapLink, isMatchId, max = HOME_LOBBIES }) {
+    const shown = [...list.filter(l => !l.isPlaying), ...list.filter(l => l.isPlaying)].slice(0, max);
+    return shown.map(l => { try { return snapshotCard(l, mapLink, isMatchId); } catch (e) { return ''; } }).join('\n');
+}
+
+// --- /treaty-lobbies: the treaty lobbies open now ------------------------------------------------------------------------
+const TREATY_LOBBIES = 50;
+
+// "Post-Imperial Age (4), Standard (3)": the values of one setting across the lobbies, most common first
+function settingCounts(lobbies, pick) {
+    const counts = new Map();
+    for (const l of lobbies) {
+        const v = pick(l);
+        if (v) counts.set(v, (counts.get(v) || 0) + 1);
+    }
+    return [...counts].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
+}
+
+// lobbies: the open lobbies with a treaty; openCount: every open lobby; mapLink as for the snapshot
+function renderTreatyPage({ lobbies, openCount, lobbiesAt, mapLink, stylesHref, isMatchId }) {
+    const path = '/treaty-lobbies';
+    const crumbs = breadcrumbs([{ name: 'Lobbies', path: '/' }, { name: 'Treaty lobbies', path }]);
+    const asOf = lobbiesAt ? `${new Date(lobbiesAt).toISOString().slice(11, 16)} UTC` : '';
+    const n = lobbies.length;
+    const shown = lobbies.slice(0, TREATY_LOBBIES);
+    const items = shown.map(l => lobbyItem(l, isMatchId, [
+        `<strong>${treatyMinutes(l)} min treaty</strong>`,
+        mapNameHtml(lobbyMapName(l), mapLink),
+        known(l.startingAge) ? `${esc(known(l.startingAge) === 'Standard' ? 'standard start' : known(l.startingAge))}` : '',
+        known(l.resources) ? `${esc(l.resources)} resources` : '',
+        known(l.population) ? `${esc(l.population)} pop` : ''
+    ].filter(Boolean)));
+    const listSection = n
+        ? `                <ul class="seo-lobbies">
+${items.join('\n')}
+                </ul>
+                <p class="seo-note">${n > shown.length ? `${number(n)} open, the first ${shown.length} shown. ` : ''}As of ${asOf}. The <a href="/?treaty=any">lobby list</a> shows new treaty lobbies the moment they open.</p>`
+        : `                <p>No treaty lobby is open right now${asOf ? ` (as of ${asOf})` : ''}. They come and go through the day: the <a href="/?treaty=any">lobby list with Treaty set to “Has Treaty”</a> shows a new one the moment it opens.</p>`;
+
+    const list = (pairs, fmt = v => esc(v)) => pairs.map(([v, c]) => `${fmt(v)} (${c})`).join(', ');
+    // One line per setting that at least one lobby has a value for
+    const facts = [
+        ['Treaty length', list(settingCounts(lobbies, treatyMinutes), v => `${v} min`)],
+        ['Map', list(settingCounts(lobbies, lobbyMapName).slice(0, 8), v => mapNameHtml(v, mapLink))],
+        ['Starting age', list(settingCounts(lobbies, l => known(l.startingAge)))],
+        ['Resources', list(settingCounts(lobbies, l => known(l.resources)))],
+        ['Population', list(settingCounts(lobbies, l => known(l.population)))]
+    ].filter(([, text]) => text).map(([label, text]) => `                    <li><strong>${label}:</strong> ${text}</li>`);
+    const settings = n >= 2 && facts.length ? `
+            <section class="glass-panel seo-panel">
+                <h2>Treaty settings in these lobbies</h2>
+                <ul class="seo-facts">
+${facts.join('\n')}
+                </ul>
+            </section>` : '';
+
+    const body = `${crumbs.html}
+            <section class="glass-panel seo-panel">
+                <h1>AoE2 treaty lobbies open now</h1>
+                <p class="seo-lead">Every Age of Empires II: DE multiplayer lobby with a treaty, live from the game's lobby list: the treaty length, map, starting age, resources and players of each, and a Join link that opens the lobby in the game. In a treaty game nobody can attack another player until the treaty time runs out, so everyone builds up first.</p>
+                <p class="seo-stats"><span><strong>${number(n)}</strong> treaty ${n === 1 ? 'lobby' : 'lobbies'} open</span><span><strong>${number(openCount)}</strong> open lobbies in all</span>${asOf ? `<span>as of <strong>${asOf}</strong></span>` : ''}</p>
+                <p><a class="seo-button" href="/?treaty=any">Live treaty lobbies in the lobby list</a></p>
+            </section>
+            <section class="glass-panel seo-panel">
+                <h2>Treaty lobbies you can join</h2>
+${listSection}
+            </section>${settings}
+            <section class="glass-panel seo-panel">
+                <h2>Finding treaty games in Age of Empires II</h2>
+                <details>
+                    <summary>What is a treaty game?</summary>
+                    <p>The lobby's host sets a treaty length in minutes. Until it runs out, players can't attack each other, so a treaty game starts with a long build-up of economy, defences and army. The length is shown on every lobby here and on the lobby cards of the <a href="/">lobby list</a>.</p>
+                </details>
+                <details>
+                    <summary>How do I find treaty lobbies?</summary>
+                    <p>This page lists them, and is rebuilt every two minutes. For a live list, open the <a href="/?treaty=any">lobby list with Treaty set to “Has Treaty”</a>: it updates every few seconds, and you can also filter by map, starting age, resources, mods and minimum ELO. Each card shows the treaty length, and <strong>Join Game</strong> opens the lobby in Age of Empires II: DE.</p>
+                </details>
+                <details>
+                    <summary>Can I join a treaty lobby with a password?</summary>
+                    <p>Yes, if you know the password: the game asks for it when you join. Lobbies with no free slot are marked Full.</p>
+                </details>
+            </section>`;
+
+    const description = n
+        ? `${number(n)} Age of Empires II: DE treaty ${n === 1 ? 'lobby' : 'lobbies'} open now, with treaty length, map, starting age and resources for each. Join in one click; the lobby list updates live.`
+        : 'Age of Empires II: DE treaty lobbies, live: treaty length, map, starting age and resources for each lobby, and one-click join. The lobby list updates live.';
+    return page({
+        title: `AoE2 Treaty Lobbies – live treaty games to join | ${SITE_NAME}`,
+        description: clip(description, 200),
+        path,
+        indexable: true,
+        jsonLd: { '@context': 'https://schema.org', '@graph': [crumbs.jsonLd, { '@type': 'CollectionPage', name: 'AoE2 treaty lobbies open now', url: SITE_URL + path, about: { '@type': 'VideoGame', name: 'Age of Empires II: Definitive Edition' } }] },
+        body,
+        stylesHref
+    });
 }
 
 // /maps/<slug>: the map's numbers, its open lobbies (lobbies: the current list, already narrowed to this map), its
@@ -418,5 +610,6 @@ function popularMapsHtml(list, slugOf, count = 12) {
 module.exports = {
     SITE_URL, INDEX_MIN_PLAYERS, INDEX_MIN_LOBBIES, TOP_PLAYERS,
     mapSlug, slugIndex, isIndexable, mapPath, mainLadder,
-    renderMapsIndex, renderMapPage, renderModsPage, renderNotFound, renderSitemap, popularMapsHtml
+    renderMapsIndex, renderMapPage, renderModsPage, renderNotFound, renderSitemap, popularMapsHtml, lobbySnapshotHtml,
+    renderTreatyPage, treatyMinutes
 };

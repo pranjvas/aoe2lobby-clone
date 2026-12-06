@@ -2275,6 +2275,37 @@ th[aria-sort="ascending"] .seo-sort::after {
     overflow-wrap: anywhere;
 }
 
+/* Treaty page: the settings list and the FAQ, styled like the home page's */
+.seo-facts {
+    padding-left: 1.25rem;
+    overflow-wrap: anywhere;
+}
+
+.seo-facts strong,
+.seo-panel summary {
+    color: var(--text-primary);
+}
+
+.seo-panel details {
+    border-top: 1px solid var(--border-color);
+    padding: 0.75rem 0 0;
+}
+
+.seo-panel summary {
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.seo-panel details p {
+    margin: 0.5rem 0 0;
+}
+
+/* The home page's server-rendered lobby cards (until app.js's first list replaces them): the map is a link */
+.ssr-card .detail-row a {
+    color: inherit;
+    text-decoration-color: rgba(255, 255, 255, 0.3);
+}
+
 .seo-footer {
     padding: 1.5rem 0 2.5rem;
     border-top: 1px solid var(--border-color);

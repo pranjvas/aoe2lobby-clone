@@ -3640,12 +3640,13 @@ const chat = require('./chat-server').create({
     maps: () => { try { return mapSlugs(); } catch (e) { return { bySlug: new Map() }; } } // map history unavailable: global only
 });
 
-// The lobby list as the home page last got it, rebuilt first when it is over a minute old (nobody on the site)
+// The lobby list as the home page last got it, rebuilt first when it is over a minute old (nobody on the site), waiting
+// at most waitMs for that
 let lobbyListParsed = { at: -1, list: [] };
-async function currentLobbyList() {
+async function currentLobbyList(waitMs = 5000) {
     if (Date.now() - lobbiesCache.at > 60000) {
         const pending = refreshLobbies();
-        if (pending) await Promise.race([pending, new Promise(resolve => setTimeout(resolve, 5000).unref())]);
+        if (pending) await Promise.race([pending, new Promise(resolve => setTimeout(resolve, waitMs).unref())]);
     }
     if (lobbyListParsed.at !== lobbiesCache.at) {
         let list = [];
@@ -3653,6 +3654,24 @@ async function currentLobbyList() {
         lobbyListParsed = { at: lobbiesCache.at, list: Array.isArray(list) ? list : [] };
     }
     return lobbyListParsed;
+}
+
+// Lower-case map name -> its page's path, for every map whose page is indexed (busiest first wins a shared name)
+let mapLinksCache = { at: -1, links: new Map() };
+function indexedMapLinks() {
+    const { maps, slugOf } = mapSlugs();
+    if (mapLinksCache.at !== maps.at) {
+        const links = new Map();
+        for (const m of maps.list) {
+            const key = m.name.toLowerCase();
+            if (MapPages.isIndexable(m) && slugOf.has(m.name) && !links.has(key)) links.set(key, MapPages.mapPath(slugOf.get(m.name)));
+        }
+        mapLinksCache = { at: maps.at, links };
+    }
+    return mapLinksCache.links;
+}
+function mapLinksOrNone() {
+    try { return indexedMapLinks(); } catch (e) { return new Map(); }
 }
 
 function redirect(res, location) {
@@ -3721,10 +3740,27 @@ async function serveMapPage(res, raw) {
     } catch (e) { mapPageUnavailable(res, e); }
 }
 
-// The home page, the replay viewer, /maps/ and every map page busy enough to be indexed
+// /treaty-lobbies: the open lobbies with a treaty, as of the current list
+async function serveTreatyPage(res) {
+    try {
+        await sendCached(res, 'treaty', async () => {
+            const { at, list } = await currentLobbyList();
+            const open = list.filter(l => !l.isPlaying);
+            const lobbies = open.filter(l => MapPages.treatyMinutes(l) > 0);
+            const body = MapPages.renderTreatyPage({ lobbies, openCount: open.length, lobbiesAt: at || null, mapLink: mapLinksOrNone(), stylesHref, isMatchId });
+            return { status: 200, body };
+        });
+    } catch (e) {
+        console.error('Treaty page failed:', e.message);
+        res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '60' });
+        res.end('Lobby list unavailable, try again in a minute.');
+    }
+}
+
+// The home page, the treaty page, the replay viewer, /maps/ and every map page busy enough to be indexed
 async function serveSitemap(res) {
     await sendCached(res, 'sitemap', () => {
-        const urls = [{ path: '/' }, { path: '/replay' }];
+        const urls = [{ path: '/' }, { path: '/treaty-lobbies' }, { path: '/replay' }];
         if (pvMods.mods.length) urls.push({ path: '/mods', lastmod: Math.max(0, ...pvMods.mods.map(m => Date.parse(m.updated || '') || 0)) || null });
         try {
             const { maps, slugOf } = mapSlugs();
@@ -3738,8 +3774,26 @@ async function serveSitemap(res) {
     });
 }
 
-// index.html, with links to the busiest maps' pages where it says <!-- popular-maps -->
-async function serveHomePage(res) {
+// The home page's lobby snapshot (MapPages.lobbySnapshotHtml) and the list's size, rebuilt when the list changes. When
+// the list is over a minute old (nobody on the site) the page waits for a fresh one: at most HOME_WAIT_MS for a visitor,
+// whose page gets the list itself moments later, and HOME_CRAWLER_WAIT_MS for a search engine, which only sees the
+// snapshot. A list older than HOME_STALE_MS (Relic not answering) is left out, and the page shows its spinner until
+// app.js gets the list, as before.
+const HOME_WAIT_MS = 1500;
+const HOME_CRAWLER_WAIT_MS = 5000;
+const HOME_STALE_MS = 30 * 60 * 1000;
+const CRAWLER_UA = /Googlebot|Google-InspectionTool|GoogleOther|bingbot|DuckDuckBot|YandexBot|Applebot|Baiduspider|Slurp/i;
+let homeSnapshot = { at: -1, html: '', count: 0 };
+async function homeLobbySnapshot(isCrawler) {
+    const { at, list } = await currentLobbyList(isCrawler ? HOME_CRAWLER_WAIT_MS : HOME_WAIT_MS);
+    if (!at || Date.now() - at > HOME_STALE_MS || !list.length) return null;
+    if (homeSnapshot.at !== at) homeSnapshot = { at, html: MapPages.lobbySnapshotHtml(list, { mapLink: mapLinksOrNone(), isMatchId }), count: list.length };
+    return homeSnapshot;
+}
+
+// index.html, with links to the busiest maps' pages where it says <!-- popular-maps -->, and the lobby snapshot in the
+// lobby grid where it says <!-- lobby-snapshot --> (with the list's size as the lobby count)
+async function serveHomePage(req, res) {
     let html;
     try {
         html = await fs.promises.readFile(path.join(__dirname, 'index.html'), 'utf8');
@@ -3754,6 +3808,12 @@ async function serveHomePage(res) {
         homeLinks = { at: Date.now(), html: links };
     }
     html = html.replace('<!-- popular-maps -->', () => homeLinks.html);
+    let snapshot = null;
+    try { snapshot = await homeLobbySnapshot(CRAWLER_UA.test(req.headers['user-agent'] || '')); } catch (e) { console.error('Home page lobby snapshot failed:', e.message); }
+    if (snapshot && snapshot.html) {
+        html = html.replace('<!-- lobby-snapshot -->', () => snapshot.html)
+            .replace(/(<span id="itemCount"[^>]*>)0(<\/span>)/, (m, open, close) => open + snapshot.count + close);
+    }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
     res.end(html);
 }
@@ -3862,7 +3922,10 @@ async function handleRequest(req, res) {
     if (pathname === '/maps/') return serveMapsIndex(res);
     if (pathname.startsWith('/maps/')) return serveMapPage(res, pathname.slice('/maps/'.length));
     if (pathname === '/sitemap.xml') return serveSitemap(res);
-    if (pathname === '/' || pathname === '/index.html') return serveHomePage(res);
+    if (pathname === '/') return serveHomePage(req, res);
+    if (pathname === '/index.html') return redirect(res, '/');
+    if (pathname === '/treaty-lobbies') return serveTreatyPage(res);
+    if (pathname === '/treaty-lobbies/' || pathname === '/treaty') return redirect(res, '/treaty-lobbies');
     if (pathname.startsWith('/api/spectate/')) {
         const id = pathname.slice('/api/spectate/'.length);
         if (!isMatchId(id)) {
