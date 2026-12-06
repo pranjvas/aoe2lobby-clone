@@ -1,7 +1,8 @@
 // Records the promo video's scenes from the live site with Chrome's screencast (one folder of frames per scene),
-// then cuts them into one MP4 with short crossfades: promo/aoe2lobby-promo.mp4 (git-ignored), about a minute,
-// 1920x1080, no sound. Captions and a pointer are drawn into the page, so they're in the frames. Nothing is typed
-// into the chat or sent anywhere: the chat scene only opens the room list.
+// then cuts them into one MP4 with short crossfades and original music (music.js): promo/aoe2lobby-promo.mp4
+// (git-ignored), about a minute, 1920x1080, plus promo/aoe2lobby-promo-upload.mp4 under 10 MB. Captions and a pointer
+// are drawn into the page, so they're in the frames. Nothing is typed into the chat or sent anywhere: the chat scene
+// only opens the room list.
 //   node tools/promo-video/record.js                 record every scene, then encode
 //   node tools/promo-video/record.js replay,match    record only these scenes again (the others are reused)
 //   node tools/promo-video/record.js --encode        only join the scenes again
@@ -11,6 +12,7 @@
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path'), { execFileSync } = require('child_process');
 const puppeteer = require('puppeteer');
+const { writeMusic } = require('./music');
 
 const ROOT = __dirname;
 const FRAMES = path.join(os.tmpdir(), 'aoe2lobby-promo-frames');
@@ -440,19 +442,37 @@ function encode() {
     const f = [];
     parts.forEach((p, i) => f.push(`[${i}:v]settb=AVTB,fps=${FPS},format=yuv420p[s${i}]`));
     let last = 's0', offset = parts[0].dur;
+    const cuts = [];   // the middle of each crossfade, for the music
     for (let i = 1; i < parts.length; i++) {
         offset -= FADE;
+        cuts.push(offset + FADE / 2);
         f.push(`[${last}][s${i}]xfade=transition=fade:duration=${FADE}:offset=${offset.toFixed(3)}[x${i}]`);
         last = `x${i}`;
         offset += parts[i].dur;
     }
     const total = offset;
     f.push(`[${last}]fade=t=in:st=0:d=0.35,fade=t=out:st=${(total - 0.6).toFixed(3)}:d=0.6[v]`);
-    const final = path.join(OUT, 'aoe2lobby-promo.mp4');
+    const silent = path.join(FRAMES, 'silent.mp4');
     args.push('-filter_complex', f.join(';'), '-map', '[v]', '-c:v', 'libx264', '-preset', 'slow', '-crf', '18',
-        '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-r', String(FPS), '-movflags', '+faststart', final);
+        '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-r', String(FPS), silent);
     execFileSync(FFMPEG, args);
+
+    // The music, written for these cuts (music.js), then the video with it
+    const wav = path.join(FRAMES, 'music.wav');
+    const m = writeMusic(wav, { total: probe(silent), cuts });
+    console.log(`Music: ${m.bars} bars at ${m.bpm.toFixed(1)} bpm, peak ${m.peak.toFixed(2)}`);
+    const final = path.join(OUT, 'aoe2lobby-promo.mp4');
+    execFileSync(FFMPEG, ['-y', '-v', 'error', '-i', silent, '-i', wav, '-map', '0:v', '-map', '1:a', '-c:v', 'copy',
+        '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', final]);
     console.log('Video', final, probe(final).toFixed(2), 's', (fs.statSync(final).size / 1e6).toFixed(1), 'MB');
+
+    // A copy under 10 MB, for uploads that cap the file size: two passes at the bitrate that fits
+    const upload = path.join(OUT, 'aoe2lobby-promo-upload.mp4'), log = path.join(FRAMES, 'x264pass');
+    const kbps = Math.floor((9.3 * 8e3) / total - 128);
+    const v = ['-c:v', 'libx264', '-preset', 'slow', '-b:v', `${kbps}k`, '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-passlogfile', log];
+    execFileSync(FFMPEG, ['-y', '-v', 'error', '-i', final, ...v, '-pass', '1', '-an', '-f', 'null', process.platform === 'win32' ? 'NUL' : '/dev/null']);
+    execFileSync(FFMPEG, ['-y', '-v', 'error', '-i', final, ...v, '-pass', '2', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', upload]);
+    console.log('Upload copy', upload, (fs.statSync(upload).size / 1e6).toFixed(1), 'MB at', kbps, 'kb/s');
 }
 
 (async () => {
