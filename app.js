@@ -190,6 +190,8 @@ document.addEventListener('click', (e) => {
         case 'show-followed-games': showFollowedGames(); break;
         case 'open-followed-games': openFollowedGames(); break; // a link to '/', like open-view
         case 'dismiss-toast': dismissToast(el); break;
+        case 'lobby-alarm': toggleLobbyAlarm(el); break;
+        case 'stop-alarm': stopLobbyAlarm(); dismissToast(el); break;
         case 'caster-score': casterScore(el); break;
         case 'caster-reset': casterReset(); break;
         case 'caster-copy': copyCasterUrl(el); break;
@@ -408,6 +410,7 @@ let modOptionsKey = null, serverOptionsKey = null;
 function showLobbyList(matches) {
     state.rawMatches = matches;
     lobbies = parseLobbies(matches);
+    checkLobbyAlarms();
 
     // The options are rebuilt only when they change, so an open dropdown isn't reset by every update
     const modFilter = document.getElementById('modFilter');
@@ -503,6 +506,8 @@ function noteServerVersion(v) {
 }
 function reloadWhenIdle() {
     reloadTimer = 0;
+    // Not while a lobby alarm is set or ringing: after a reload the browser may not let the page play a sound
+    if (lobbyAlarms.size || alarmRinging()) { reloadTimer = setTimeout(reloadWhenIdle, 30000); return; }
     const el = document.activeElement;
     if (!document.hidden && el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) reloadTimer = setTimeout(reloadWhenIdle, 5000);
     else location.reload();
@@ -537,6 +542,11 @@ function resumeLobbyFeed() {
 }
 
 function pauseLobbyFeed() {
+    // A lobby alarm needs the list: keep it coming, and look again later
+    if (lobbyAlarms.size) {
+        streamHiddenTimer = setTimeout(pauseLobbyFeed, STREAM_HIDDEN_MS);
+        return;
+    }
     lobbyFeedOn = false;
     closeLobbyStream();
     clearTimeout(streamRetryTimer);
@@ -1170,14 +1180,17 @@ function lobbyCardHtml(lobby) {
             ${lobby.playersHtml}
         </div>
         
-        <div class="card-footer">
+        <div class="card-footer lobby-footer">
             <div class="players-count">
                 <span class="players-count-text">${playerCountText(lobby)}</span>
                 <div class="fill-bar">
                     <div class="fill-progress" style="width: ${fillPercentage}%"></div>
                 </div>
             </div>
-            <a href="${esc(joinLink)}" class="${joinClass}">${joinText}</a>
+            <div class="card-actions">
+                ${lobbyAlarmButtonHtml(lobby)}
+                <a href="${esc(joinLink)}" class="${joinClass}">${joinText}</a>
+            </div>
         </div>
     `;
 }
@@ -3071,10 +3084,207 @@ document.addEventListener('visibilitychange', () => {
     if (!document.hidden && follows.size && !followInFlight && Date.now() - followCheckedAt >= FOLLOW_POLL_MS) scheduleFollowPoll(0);
 });
 
+// ---------------------------------------------------------------- Lobby alarms
+// The Alarm button on a lobby card: when that lobby fills up, this tab rings (an alarm clock's beeps made with Web
+// Audio, so there's no sound file) for a minute or until stopped, shows an alert, flashes the tab's title, buzzes a
+// phone and, where desktop notifications are allowed, shows one. Full means what the card shows as full: the game says
+// no slot is open, or every joinable slot has a player. Alarms belong to this tab (sessionStorage), so two open tabs
+// don't both ring, and they survive a reload. While one is set the lobby feed keeps running in a hidden tab, and the
+// page doesn't reload itself for a new version (after a reload the browser may not let it play a sound until a click).
+const ALARM_KEY = 'aoe2LobbyAlarms';
+const ALARM_MAX = 20;
+const ALARM_RING_MS = 60000;
+const ALARM_GONE_MS = 45000; // a lobby missing from the list this long has started or closed: its alarm goes
+const lobbyAlarms = new Map(); // lobby id -> { title, host, missingSince }
+let alarmCtx = null, alarmOut = null, alarmStopTimer = 0, alarmTitleTimer = 0, alarmSavedTitle = '', alarmHintShown = false;
+
+(function loadLobbyAlarms() {
+    try {
+        const v = JSON.parse(sessionStorage.getItem(ALARM_KEY));
+        if (!Array.isArray(v)) return;
+        for (const a of v.slice(0, ALARM_MAX)) {
+            const id = a && String(a.id ?? '');
+            if (id && id.length <= 64) lobbyAlarms.set(id, { title: String(a.title ?? '').slice(0, 120), host: String(a.host ?? '').slice(0, 60), missingSince: 0 });
+        }
+    } catch (e) {}
+    // Sound needs a click on the page first: after a reload, the first click or key press anywhere allows it
+    if (lobbyAlarms.size) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, primeAlarmSound, { once: true, capture: true });
+})();
+
+function saveLobbyAlarms() {
+    try {
+        if (lobbyAlarms.size) sessionStorage.setItem(ALARM_KEY, JSON.stringify([...lobbyAlarms].map(([id, a]) => ({ id, title: a.title, host: a.host }))));
+        else sessionStorage.removeItem(ALARM_KEY);
+    } catch (e) {}
+}
+
+function lobbyIsFull(l) {
+    return l.isPlaying === true || (l.maxPlayers > 0 && l.currentPlayers >= l.maxPlayers);
+}
+
+// A full lobby gets no button (unless its alarm is still set, until the next check rings it)
+function lobbyAlarmButtonHtml(lobby) {
+    const id = String(lobby.id);
+    const on = lobbyAlarms.has(id);
+    if (!on && lobbyIsFull(lobby)) return '';
+    return `<button type="button" class="lobby-alarm${on ? ' on' : ''}" data-action="lobby-alarm" data-id="${esc(id)}" aria-pressed="${on}" title="${alarmButtonTitle(on)}">${BELL_ICON}<span class="lobby-alarm-label">${on ? 'Alarm on' : 'Alarm'}</span></button>`;
+}
+// In the button's own colour (an emoji bell is yellow, and vanishes on the gold of a set alarm)
+const BELL_ICON = '<svg class="lobby-alarm-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22zm7-6v-5a7 7 0 0 0-5.5-6.84V3.5a1.5 1.5 0 0 0-3 0v.66A7 7 0 0 0 5 11v5l-2 2v1h18v-1z"/></svg>';
+function alarmButtonTitle(on) {
+    return on ? 'Alarm on: this tab rings when the lobby is full. Click to turn it off' : 'Ring an alarm in this tab when this lobby is full';
+}
+// The buttons for one lobby, changed in place so keyboard focus stays on them
+function updateAlarmButtons(id) {
+    const on = lobbyAlarms.has(id);
+    for (const b of document.querySelectorAll('[data-action="lobby-alarm"]')) {
+        if (b.dataset.id !== id) continue;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', String(on));
+        b.title = alarmButtonTitle(on);
+        const label = b.querySelector('.lobby-alarm-label');
+        if (label) label.textContent = on ? 'Alarm on' : 'Alarm';
+    }
+}
+
+function toggleLobbyAlarm(btn) {
+    const id = btn.dataset.id || '';
+    primeAlarmSound(); // this click is what lets the tab play the alarm later
+    if (lobbyAlarms.has(id)) {
+        lobbyAlarms.delete(id);
+    } else {
+        const l = lobbies.find(x => String(x.id) === id);
+        if (!l) return;
+        if (lobbyIsFull(l)) { showToast('<p>This lobby is full already.</p>'); return; }
+        if (lobbyAlarms.size >= ALARM_MAX) { showToast(`<p>You can set up to ${ALARM_MAX} alarms. Turn one off first.</p>`); return; }
+        lobbyAlarms.set(id, { title: l.title, host: l.host, missingSince: 0 });
+        if (!alarmHintShown) {
+            alarmHintShown = true;
+            showToast(`<p><strong>Alarm set.</strong> This tab rings when <strong>${esc(l.title)}</strong> is full. Keep the tab open and your sound on.</p>`);
+        }
+    }
+    saveLobbyAlarms();
+    updateAlarmButtons(id);
+}
+
+// After every lobby list: ring for lobbies that are full now, and drop alarms for lobbies that have gone
+function checkLobbyAlarms() {
+    if (!lobbyAlarms.size) return;
+    const now = Date.now(), byId = new Map(lobbies.map(l => [String(l.id), l]));
+    const full = [], gone = [];
+    for (const [id, a] of lobbyAlarms) {
+        const l = byId.get(id);
+        if (!l) {
+            if (!a.missingSince) a.missingSince = now;
+            else if (now - a.missingSince >= ALARM_GONE_MS) gone.push([id, a]);
+            continue;
+        }
+        a.missingSince = 0;
+        a.title = l.title;
+        a.host = l.host;
+        if (lobbyIsFull(l)) full.push(l);
+    }
+    if (!full.length && !gone.length) return;
+    for (const l of full) lobbyAlarms.delete(String(l.id));
+    for (const [id] of gone) lobbyAlarms.delete(id);
+    saveLobbyAlarms();
+    for (const l of full) {
+        ringLobbyAlarm(l);
+        updateAlarmButtons(String(l.id));
+    }
+    for (const [id, a] of gone) {
+        showToast(`<p><strong>${esc(a.title)}</strong> started or closed before it was full, so its alarm is off.</p>`);
+        updateAlarmButtons(id);
+    }
+}
+
+function ringLobbyAlarm(l) {
+    startAlarmSound();
+    clearTimeout(alarmStopTimer);
+    alarmStopTimer = setTimeout(stopLobbyAlarm, ALARM_RING_MS);
+    if (!alarmTitleTimer) {
+        alarmSavedTitle = document.title;
+        let lit = false;
+        alarmTitleTimer = setInterval(() => { lit = !lit; document.title = lit ? '\u{1F514} Lobby full!' : alarmSavedTitle; }, 1000);
+    }
+    try { if (navigator.vibrate) navigator.vibrate([400, 200, 400, 200, 400]); } catch (e) {}
+    // No player count: the game also calls a lobby full when its open slots were closed or given to AI
+    showToast(`<p><strong>&#x1F514; ${esc(l.title)}</strong> is full. Host: ${esc(l.host)}.</p>
+        <p class="toast-actions"><button type="button" class="toast-link" data-action="stop-alarm">Stop the alarm</button></p>`, 'alarm-toast');
+    if (notificationsGranted()) showNotification(`Lobby full: ${l.title}`, `Host: ${l.host}`, `aoe2-lobby-full-${l.id}`, () => {});
+}
+
+function alarmRinging() {
+    return !!alarmTitleTimer;
+}
+
+function stopLobbyAlarm() {
+    clearTimeout(alarmStopTimer);
+    alarmStopTimer = 0;
+    if (alarmOut && alarmCtx) {
+        const out = alarmOut;
+        out.gain.setTargetAtTime(0, alarmCtx.currentTime, 0.01);
+        setTimeout(() => out.disconnect(), 200);
+    }
+    alarmOut = null;
+    if (alarmTitleTimer) {
+        clearInterval(alarmTitleTimer);
+        alarmTitleTimer = 0;
+        document.title = alarmSavedTitle;
+    }
+    try { if (navigator.vibrate) navigator.vibrate(0); } catch (e) {}
+}
+
+function alarmAudio() {
+    if (!alarmCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        try { alarmCtx = new AC(); } catch (e) { return null; }
+    }
+    return alarmCtx;
+}
+function primeAlarmSound() {
+    const c = alarmAudio();
+    if (c && c.state === 'suspended') c.resume().catch(() => {});
+}
+
+// Four quick beeps and a pause, over and over: all scheduled on the audio clock at once, so a hidden tab's slowed
+// timers can't make it stutter
+function startAlarmSound() {
+    const c = alarmAudio();
+    if (!c) return;
+    if (c.state === 'suspended') c.resume().catch(() => {});
+    if (alarmOut) alarmOut.disconnect();
+    const out = c.createGain();
+    out.gain.value = 0.2;
+    out.connect(c.destination);
+    alarmOut = out;
+    const t0 = c.currentTime + 0.05, cycle = 1.2;
+    for (let t = 0; t < ALARM_RING_MS / 1000; t += cycle) {
+        for (let k = 0; k < 4; k++) {
+            const s = t0 + t + k * 0.16;
+            const o = c.createOscillator(), g = c.createGain();
+            o.type = 'square';
+            o.frequency.value = k % 2 ? 1046.5 : 880;
+            g.gain.setValueAtTime(0, s);
+            g.gain.linearRampToValueAtTime(1, s + 0.005);
+            g.gain.setValueAtTime(1, s + 0.1);
+            g.gain.linearRampToValueAtTime(0, s + 0.11);
+            o.connect(g).connect(out);
+            o.start(s);
+            o.stop(s + 0.12);
+        }
+    }
+}
+
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && alarmRinging()) stopLobbyAlarm();
+});
+
 // ---------------------------------------------------------------- Toasts (alerts)
 let toastRegion = null;
 
-function showToast(html) {
+function showToast(html, cls) {
     if (!toastRegion) {
         toastRegion = document.createElement('div');
         toastRegion.className = 'toasts';
@@ -3083,7 +3293,7 @@ function showToast(html) {
         document.body.appendChild(toastRegion);
     }
     const t = document.createElement('div');
-    t.className = 'toast';
+    t.className = cls ? `toast ${cls}` : 'toast';
     t.innerHTML = `${html}<button type="button" class="toast-close" data-action="dismiss-toast" aria-label="Dismiss alert">&times;</button>`;
     toastRegion.appendChild(t);
     // At most four at a time: the oldest goes
@@ -3093,6 +3303,8 @@ function showToast(html) {
 function dismissToast(btn) {
     const t = btn.closest('.toast');
     const next = t && (t.nextElementSibling || t.previousElementSibling);
+    // Closing a full lobby's alert stops its alarm too
+    if (t && t.classList.contains('alarm-toast')) stopLobbyAlarm();
     if (t) t.remove();
     next?.querySelector('[data-action="dismiss-toast"]')?.focus();
 }

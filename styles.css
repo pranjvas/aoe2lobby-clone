@@ -1962,6 +1962,49 @@ button.civ-chip {
 }
 .toast-close:hover { color: var(--text-primary); background: rgba(255, 255, 255, 0.08); }
 
+/* ---------------------------------------------------------------- Lobby alarms (app.js) */
+.card-actions { display: flex; align-items: center; gap: 0.5rem; margin-left: auto; }
+.lobby-alarm {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    padding: 0.5rem 0.7rem;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-secondary);
+    border: 1px solid var(--border-color);
+    font-family: var(--font-body);
+    font-size: 0.85rem;
+    font-weight: 500;
+    line-height: inherit;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: var(--transition);
+}
+.lobby-alarm:hover { color: var(--text-primary); border-color: var(--gold-primary); }
+.lobby-alarm.on { color: #15110a; background: var(--gold-primary); border-color: var(--gold-primary); font-weight: 600; }
+.lobby-alarm.on:hover { filter: brightness(1.08); }
+.lobby-alarm:focus-visible { outline: 2px solid var(--gold-primary); outline-offset: 2px; }
+.lobby-grid.list-layout .card-actions { margin-left: 0; flex-direction: column; align-items: stretch; }
+/* A narrow card: the buttons go to their own line rather than squeezing the player count */
+.lobby-footer { flex-wrap: wrap; gap: 0.6rem; }
+.lobby-footer .players-count { flex-shrink: 0; white-space: nowrap; }
+.lobby-footer .card-actions .btn-join { white-space: nowrap; }
+.lobby-grid:not(.list-layout) .lobby-footer .card-actions { flex: 1 0 auto; justify-content: flex-end; }
+.lobby-grid.list-layout .card-actions > * { text-align: center; }
+.toast.alarm-toast {
+    border-color: var(--gold-primary);
+    animation: toast-in 0.25s ease-out, alarm-glow 0.9s ease-in-out infinite alternate;
+}
+@keyframes alarm-glow {
+    from { box-shadow: 0 0 0 1px rgba(212, 175, 55, 0.4), 0 10px 30px rgba(0, 0, 0, 0.5); }
+    to { box-shadow: 0 0 22px 2px rgba(212, 175, 55, 0.65), 0 10px 30px rgba(0, 0, 0, 0.5); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .toast.alarm-toast { animation: none; box-shadow: 0 0 0 2px rgba(212, 175, 55, 0.6), 0 10px 30px rgba(0, 0, 0, 0.5); }
+}
+
 /* ---------------------------------------------------------------- Caster tools (match page) */
 .caster-tools { margin-top: 1.25rem; padding: 0; }
 .caster-tools > summary {
