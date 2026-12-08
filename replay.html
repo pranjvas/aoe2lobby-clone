@@ -18,8 +18,34 @@
     <meta property="og:url" content="https://aoe2lobby.online/replay">
     <meta property="og:image" content="https://aoe2lobby.online/og-image.png">
     <meta name="twitter:card" content="summary_large_image">
-    <link rel="stylesheet" href="/styles.css?v=45">
-    <link rel="stylesheet" href="/replay.css?v=6">
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "WebApplication",
+                "name": "AoE2 Replay Viewer",
+                "url": "https://aoe2lobby.online/replay",
+                "description": "Watch an Age of Empires II: DE replay in your browser, with no game installed: the map, buildings, where armies were sent, resources, ages, units, techs and chat.",
+                "applicationCategory": "GameApplication",
+                "operatingSystem": "Any (web browser)",
+                "browserRequirements": "Requires JavaScript",
+                "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+                "about": { "@type": "VideoGame", "name": "Age of Empires II: Definitive Edition" },
+                "isPartOf": { "@type": "WebSite", "@id": "https://aoe2lobby.online/#website", "name": "AoE2Lobby.online", "url": "https://aoe2lobby.online/" }
+            },
+            {
+                "@type": "BreadcrumbList",
+                "itemListElement": [
+                    { "@type": "ListItem", "position": 1, "name": "Lobbies", "item": "https://aoe2lobby.online/" },
+                    { "@type": "ListItem", "position": 2, "name": "Replay viewer", "item": "https://aoe2lobby.online/replay" }
+                ]
+            }
+        ]
+    }
+    </script>
+    <link rel="stylesheet" href="/styles.css?v=46">
+    <link rel="stylesheet" href="/replay.css?v=7">
 </head>
 <body>
     <div class="bg-shape shape-1"></div>
@@ -35,6 +61,7 @@
         </header>
 
         <main class="main-content rv-main">
+            <nav class="seo-breadcrumbs rv-crumbs" aria-label="Breadcrumb"><a href="/">Lobbies</a> <span aria-hidden="true">›</span> <span aria-current="page">Replay viewer</span></nav>
             <!-- Picking a file. The page works on the file in this browser; nothing is uploaded -->
             <section id="rvLoad" class="glass-panel rv-load">
                 <h2>Watch a game</h2>
@@ -98,11 +125,41 @@
                         it was sent, at a typical speed. It can't show real positions, fights or kills. Totals worked
                         out from orders, such as resources spent, are estimates too, and are labelled so.</p>
                 </details>
+
+                <!-- What the page is, in words search engines can read; hidden with the rest of the panel while a game plays -->
+                <section class="rv-about" aria-labelledby="rvAboutTitle">
+                    <h2 id="rvAboutTitle">An AoE2 replay viewer that runs in your browser</h2>
+                    <p>This page plays back Age of Empires II: Definitive Edition games without the game. Pick a moment
+                        on the timeline and it shows the map with every building placed so far, where each player sent
+                        their units, the units and techs they queued, when they reached each age, their resources in
+                        the bank and the chat.</p>
+                    <h3>Do I need the game or a replay file?</h3>
+                    <p>No. Search for a player above and pick one of their recent games that has a replay: the replay
+                        is fetched for you. A replay file of your own works too, and it stays on your computer: the page
+                        reads it in your browser and uploads nothing.</p>
+                    <h3>Can I watch a game that is still going on?</h3>
+                    <p>Yes, when someone watching it in the game shares it from this page: it then shows under “Live on
+                        this site now”. Sharing needs Chrome or Edge on a computer, where the page can follow the game's
+                        savegame folder.</p>
+                    <h3>How accurate is it?</h3>
+                    <p>Buildings, orders, ages, resources and chat come from the replay itself. Units on the map are
+                        estimates, because a replay records the orders players gave, not where their units ended up (see
+                        “What it can and can't show” above).</p>
+                    <p>The replay viewer is part of AoE2Lobby.online, a live <a href="/">AoE2 lobby browser</a> that
+                        lists every open Age of Empires 2 lobby with each player's rating. See also the
+                        <a href="/treaty-lobbies">treaty lobbies open now</a> and <a href="/maps/">who plays which
+                        map</a>.</p>
+                </section>
             </section>
 
             <!-- The game, filled in by replay.js -->
             <section id="rvView" class="rv-view" hidden></section>
         </main>
+        <!-- The same footer as the server-built pages (map-pages.js) -->
+        <footer class="seo-footer">
+            <p><a href="/">Live lobbies</a> · <a href="/treaty-lobbies">Treaty lobbies</a> · <a href="/maps/">Maps</a> · <a href="/replay">Replay viewer</a> · <a href="/mods">Mods</a></p>
+            <p>AoE2Lobby.online is a fan-made site and isn't affiliated with Microsoft, Xbox Game Studios, World's Edge or Forgotten Empires.</p>
+        </footer>
     </div>
 
     <script src="/replay.js?v=9"></script>

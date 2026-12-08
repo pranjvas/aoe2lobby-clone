@@ -195,6 +195,42 @@
     margin-bottom: 0.35rem;
 }
 
+/* The breadcrumb lines up with the panel below it */
+.rv-crumbs {
+    max-width: 860px;
+    width: 100%;
+    margin: 0 auto;
+}
+
+/* About the viewer, under the panel's controls */
+.rv-about {
+    margin-top: 1.5rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--border-color);
+    color: var(--text-secondary);
+    font-size: 0.95rem;
+    line-height: 1.6;
+}
+
+.rv-load .rv-about h2 {
+    font-size: 1.25rem;
+    margin-bottom: 0.5rem;
+}
+
+.rv-about h3 {
+    color: var(--text-primary);
+    font-size: 1rem;
+    margin: 1rem 0 0.25rem;
+}
+
+.rv-about p + p {
+    margin-top: 0.6rem;
+}
+
+.rv-about a {
+    color: var(--gold-primary);
+}
+
 /* ---------------------------------------------------------------- the game */
 .rv-view {
     display: flex;
