@@ -3107,14 +3107,17 @@ document.addEventListener('visibilitychange', () => {
 // The Alarm button on a lobby card: when that lobby fills up, this tab rings (an alarm clock's beeps made with Web
 // Audio, so there's no sound file) for a minute or until stopped, shows an alert, flashes the tab's title, buzzes a
 // phone and, where desktop notifications are allowed, shows one. Full means what the card shows as full: the game says
-// no slot is open, or every joinable slot has a player. Alarms belong to this tab (sessionStorage), so two open tabs
-// don't both ring, and they survive a reload. While one is set the lobby feed keeps running in a hidden tab, and the
-// page doesn't reload itself for a new version (after a reload the browser may not let it play a sound until a click).
+// no slot is open, or every joinable slot has a player. An alarm stays on after it rings: if the lobby has an open slot
+// again it stops (the ring and its alert), and it rings again the next time the lobby is full; only the button (or the
+// lobby leaving the list) turns it off. Alarms belong to this tab (sessionStorage), so two open tabs don't both ring,
+// and they survive a reload. While one is set the lobby feed keeps running in a hidden tab, and the page doesn't
+// reload itself for a new version (after a reload the browser may not let it play a sound until a click).
 const ALARM_KEY = 'aoe2LobbyAlarms';
 const ALARM_MAX = 20;
 const ALARM_RING_MS = 60000;
 const ALARM_GONE_MS = 45000; // a lobby missing from the list this long has started or closed: its alarm goes
-const lobbyAlarms = new Map(); // lobby id -> { title, host, missingSince }
+const lobbyAlarms = new Map(); // lobby id -> { title, host, missingSince, fired } (fired: it has rung for the lobby being full now)
+const ringingIds = new Set(); // the lobbies the ring sounding now is for
 let alarmCtx = null, alarmOut = null, alarmStopTimer = 0, alarmTitleTimer = 0, alarmSavedTitle = '', alarmHintShown = false;
 
 (function loadLobbyAlarms() {
@@ -3123,7 +3126,7 @@ let alarmCtx = null, alarmOut = null, alarmStopTimer = 0, alarmTitleTimer = 0, a
         if (!Array.isArray(v)) return;
         for (const a of v.slice(0, ALARM_MAX)) {
             const id = a && String(a.id ?? '');
-            if (id && id.length <= 64) lobbyAlarms.set(id, { title: String(a.title ?? '').slice(0, 120), host: String(a.host ?? '').slice(0, 60), missingSince: 0 });
+            if (id && id.length <= 64) lobbyAlarms.set(id, { title: String(a.title ?? '').slice(0, 120), host: String(a.host ?? '').slice(0, 60), missingSince: 0, fired: a.fired === true });
         }
     } catch (e) {}
     // Sound needs a click on the page first: after a reload, the first click or key press anywhere allows it
@@ -3132,7 +3135,7 @@ let alarmCtx = null, alarmOut = null, alarmStopTimer = 0, alarmTitleTimer = 0, a
 
 function saveLobbyAlarms() {
     try {
-        if (lobbyAlarms.size) sessionStorage.setItem(ALARM_KEY, JSON.stringify([...lobbyAlarms].map(([id, a]) => ({ id, title: a.title, host: a.host }))));
+        if (lobbyAlarms.size) sessionStorage.setItem(ALARM_KEY, JSON.stringify([...lobbyAlarms].map(([id, a]) => ({ id, title: a.title, host: a.host, fired: !!a.fired }))));
         else sessionStorage.removeItem(ALARM_KEY);
     } catch (e) {}
 }
@@ -3141,12 +3144,12 @@ function lobbyIsFull(l) {
     return l.isPlaying === true || (l.maxPlayers > 0 && l.currentPlayers >= l.maxPlayers);
 }
 
-// A full lobby gets no button (unless its alarm is still set, until the next check rings it)
+// A full lobby gets no button (unless its alarm is still set: it rang, or the next check rings it)
 function lobbyAlarmButtonHtml(lobby) {
     const id = String(lobby.id);
     const on = lobbyAlarms.has(id);
     if (!on && lobbyIsFull(lobby)) return '';
-    return `<button type="button" class="lobby-alarm${on ? ' on' : ''}" data-action="lobby-alarm" data-id="${esc(id)}" aria-pressed="${on}" title="${alarmButtonTitle(on)}">${BELL_ICON}<span class="lobby-alarm-label">${on ? 'Alarm on' : 'Alarm'}</span></button>`;
+    return `<button type="button" class="lobby-alarm${on ? ' on' : ''}" data-action="lobby-alarm" data-id="${esc(id)}" aria-pressed="${on}" title="${alarmButtonTitle(on, lobbyAlarms.get(id)?.fired)}">${BELL_ICON}<span class="lobby-alarm-label">${on ? 'Alarm on' : 'Alarm'}</span></button>`;
 }
 // In the button's own colour (an emoji bell is yellow, and vanishes on the gold of a set alarm)
 const BELL_ICON = '<svg class="lobby-alarm-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22zm7-6v-5a7 7 0 0 0-5.5-6.84V3.5a1.5 1.5 0 0 0-3 0v.66A7 7 0 0 0 5 11v5l-2 2v1h18v-1z"/></svg>';
@@ -3156,8 +3159,10 @@ function alarmButtonFor(lobbyId) {
     const l = lobbies.find(x => String(x.id) === id);
     return l ? lobbyAlarmButtonHtml(l) : '';
 }
-function alarmButtonTitle(on) {
-    return on ? 'Alarm on: this tab rings when the lobby is full. Click to turn it off' : 'Ring an alarm in this tab when this lobby is full';
+function alarmButtonTitle(on, fired) {
+    if (!on) return 'Ring an alarm in this tab when this lobby is full';
+    if (fired) return 'Alarm on: it rang. It stops if a slot opens up, and rings again when the lobby is full once more. Click to turn it off';
+    return 'Alarm on: this tab rings when the lobby is full. Click to turn it off';
 }
 // The buttons for one lobby, changed in place so keyboard focus stays on them
 function updateAlarmButtons(id) {
@@ -3166,7 +3171,7 @@ function updateAlarmButtons(id) {
         if (b.dataset.id !== id) continue;
         b.classList.toggle('on', on);
         b.setAttribute('aria-pressed', String(on));
-        b.title = alarmButtonTitle(on);
+        b.title = alarmButtonTitle(on, lobbyAlarms.get(id)?.fired);
         const label = b.querySelector('.lobby-alarm-label');
         if (label) label.textContent = on ? 'Alarm on' : 'Alarm';
     }
@@ -3177,12 +3182,13 @@ function toggleLobbyAlarm(btn) {
     primeAlarmSound(); // this click is what lets the tab play the alarm later
     if (lobbyAlarms.has(id)) {
         lobbyAlarms.delete(id);
+        silenceAlarmFor(id); // turning an alarm off also quiets it if it is ringing
     } else {
         const l = lobbies.find(x => String(x.id) === id);
         if (!l) return;
         if (lobbyIsFull(l)) { showToast('<p>This lobby is full already.</p>'); return; }
         if (lobbyAlarms.size >= ALARM_MAX) { showToast(`<p>You can set up to ${ALARM_MAX} alarms. Turn one off first.</p>`); return; }
-        lobbyAlarms.set(id, { title: l.title, host: l.host, missingSince: 0 });
+        lobbyAlarms.set(id, { title: l.title, host: l.host, missingSince: 0, fired: false });
         if (!alarmHintShown) {
             alarmHintShown = true;
             showToast(`<p><strong>Alarm set.</strong> This tab rings when <strong>${esc(l.title)}</strong> is full. Keep the tab open and your sound on.</p>`);
@@ -3192,11 +3198,12 @@ function toggleLobbyAlarm(btn) {
     updateAlarmButtons(id);
 }
 
-// After every lobby list: ring for lobbies that are full now, and drop alarms for lobbies that have gone
+// After every lobby list, for each alarm: ring when its lobby has become full; when a lobby that rang has an open slot
+// again, stop its ring and alert and set the alarm to ring at the next fill; drop the alarms of lobbies that have gone
 function checkLobbyAlarms() {
     if (!lobbyAlarms.size) return;
     const now = Date.now(), byId = new Map(lobbies.map(l => [String(l.id), l]));
-    const full = [], gone = [];
+    const filled = [], reopened = [], gone = [];
     for (const [id, a] of lobbyAlarms) {
         const l = byId.get(id);
         if (!l) {
@@ -3207,23 +3214,43 @@ function checkLobbyAlarms() {
         a.missingSince = 0;
         a.title = l.title;
         a.host = l.host;
-        if (lobbyIsFull(l)) full.push(l);
+        const full = lobbyIsFull(l);
+        if (full && !a.fired) { a.fired = true; filled.push(l); }
+        else if (!full && a.fired) { a.fired = false; reopened.push([id, a]); }
     }
-    if (!full.length && !gone.length) return;
-    for (const l of full) lobbyAlarms.delete(String(l.id));
     for (const [id] of gone) lobbyAlarms.delete(id);
+    if (!filled.length && !reopened.length && !gone.length) return;
     saveLobbyAlarms();
-    for (const l of full) {
+    for (const l of filled) {
         ringLobbyAlarm(l);
         updateAlarmButtons(String(l.id));
     }
+    for (const [id, a] of reopened) {
+        // Only say so if its alert was still up or it was still ringing
+        if (silenceAlarmFor(id)) showToast(`<p><strong>${esc(a.title)}</strong> has an open slot again, so its alarm stopped. It's still on and rings when the lobby is full again.</p>`);
+        updateAlarmButtons(id);
+    }
     for (const [id, a] of gone) {
-        showToast(`<p><strong>${esc(a.title)}</strong> started or closed before it was full, so its alarm is off.</p>`);
+        silenceAlarmFor(id);
+        // One that had rung was full when it left the list: it started, which is what the alarm was for
+        if (!a.fired) showToast(`<p><strong>${esc(a.title)}</strong> started or closed before it was full, so its alarm is off.</p>`);
         updateAlarmButtons(id);
     }
 }
 
+// A lobby's ring and alert are over (it has an open slot again, or it has left the list, or its alarm was turned off):
+// take down its alert, and silence the ring unless it is still sounding for another lobby. True if there was either to end.
+function silenceAlarmFor(id) {
+    let had = ringingIds.delete(id);
+    for (const t of document.querySelectorAll('.alarm-toast')) {
+        if (t.dataset.alarmLobby === id) { t.remove(); had = true; }
+    }
+    if (had && alarmRinging() && !ringingIds.size) stopLobbyAlarm();
+    return had;
+}
+
 function ringLobbyAlarm(l) {
+    ringingIds.add(String(l.id));
     startAlarmSound();
     clearTimeout(alarmStopTimer);
     alarmStopTimer = setTimeout(stopLobbyAlarm, ALARM_RING_MS);
@@ -3234,8 +3261,9 @@ function ringLobbyAlarm(l) {
     }
     try { if (navigator.vibrate) navigator.vibrate([400, 200, 400, 200, 400]); } catch (e) {}
     // No player count: the game also calls a lobby full when its open slots were closed or given to AI
-    showToast(`<p><strong>&#x1F514; ${esc(l.title)}</strong> is full. Host: ${esc(l.host)}.</p>
+    const toast = showToast(`<p><strong>&#x1F514; ${esc(l.title)}</strong> is full. Host: ${esc(l.host)}.</p>
         <p class="toast-actions"><button type="button" class="toast-link" data-action="stop-alarm">Stop the alarm</button></p>`, 'alarm-toast');
+    toast.dataset.alarmLobby = String(l.id);
     if (notificationsGranted()) showNotification(`Lobby full: ${l.title}`, `Host: ${l.host}`, `aoe2-lobby-full-${l.id}`, () => {});
 }
 
@@ -3246,6 +3274,7 @@ function alarmRinging() {
 function stopLobbyAlarm() {
     clearTimeout(alarmStopTimer);
     alarmStopTimer = 0;
+    ringingIds.clear();
     if (alarmOut && alarmCtx) {
         const out = alarmOut;
         out.gain.setTargetAtTime(0, alarmCtx.currentTime, 0.01);
@@ -3323,6 +3352,7 @@ function showToast(html, cls) {
     toastRegion.appendChild(t);
     // At most four at a time: the oldest goes
     while (toastRegion.children.length > 4) toastRegion.firstElementChild.remove();
+    return t;
 }
 
 function dismissToast(btn) {
