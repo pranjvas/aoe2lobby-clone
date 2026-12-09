@@ -915,6 +915,9 @@ function aggregatePlayers() {
                         lobbyTitle: lobby.title,
                         lobbyMap: lobby.map,
                         isPlaying: lobby.isPlaying,
+                        currentPlayers: lobby.currentPlayers,
+                        maxPlayers: lobby.maxPlayers,
+                        aiSlots: lobby.aiSlots,
                         isPasswordProtected: lobby.isPasswordProtected,
                         matchType: lobby.matchType,
                         mapSize: lobby.mapSize,
@@ -1058,13 +1061,17 @@ function playerCardHtml(p) {
                 ${p.playersHtml}
             </div>
 
-            ${p.isPlaying ? '' : `
-            <div class="card-footer">
-                ${isMatchId(p.lobbyId)
-                    ? `<a href="aoe2de://0/${esc(p.lobbyId)}" class="btn-join" style="margin-left: auto;">Join Lobby</a>`
-                    : '<span class="btn-join disabled" style="margin-left: auto;">Cannot Join</span>'}
+            <div class="card-footer lobby-footer">
+                ${lobbyCountHtml(p)}
+                ${p.isPlaying ? '' : `
+                <div class="card-actions">
+                    ${alarmButtonFor(p.lobbyId)}
+                    ${isMatchId(p.lobbyId)
+                        ? `<a href="aoe2de://0/${esc(p.lobbyId)}" class="btn-join">Join Lobby</a>`
+                        : '<span class="btn-join disabled">Cannot Join</span>'}
+                </div>
+                `}
             </div>
-            `}
         `;
 }
 
@@ -1107,6 +1114,16 @@ function renderSettingBadges(lobby) {
         html += `<span class="badge resources-badge${custom}" title="Starting Resources">&#x1FA99; ${lobby.resources === 'Standard' ? 'Standard Res' : esc(lobby.resources) + ' Res'}</span>`;
     }
     return html;
+}
+
+// A lobby's players / joinable slots with the fill bar, as lobby cards show it (the Players and Maps views use it too)
+function lobbyCountHtml(lobby) {
+    if (!(lobby.maxPlayers > 0)) return '';
+    const pct = Math.min(100, (lobby.currentPlayers / lobby.maxPlayers) * 100);
+    return `<div class="players-count">
+                <span class="players-count-text">${playerCountText(lobby)}</span>
+                <div class="fill-bar"><div class="fill-progress" style="width: ${pct}%"></div></div>
+            </div>`;
 }
 
 function playerCountText(lobby) {
@@ -1593,7 +1610,7 @@ function renderMapsLive() {
 // thousand cards) only when this changes
 let mapsLobbyKeyShown = null;
 function mapsLobbyKey(players) {
-    return players.map(p => p.lobby ? `${p.id}:${p.lobby.id}:${p.lobby.isPlaying ? 1 : 0}:${p.lobby.map}:${p.lobby.title}`
+    return players.map(p => p.lobby ? `${p.id}:${p.lobby.id}:${p.lobby.isPlaying ? 1 : 0}:${p.lobby.map}:${p.lobby.title}:${p.lobby.currentPlayers}/${p.lobby.maxPlayers}`
         : p.playing ? `${p.id}:game:${p.playing.id}` : '').join('|');
 }
 
@@ -1604,12 +1621,14 @@ function mapPlayerWhere(p, map) {
     const lobby = p.lobby, game = p.playing;
     if (lobby) {
         const joinable = !lobby.isPlaying && isMatchId(lobby.id);
+        const alarm = alarmButtonFor(lobby.id);
+        const join = joinable ? `<a href="aoe2de://0/${esc(lobby.id)}" class="btn-join">Join Lobby</a>` : '';
         return {
             line: p.onMap ? `In ${aOrAn(map)} ${esc(map)} lobby now: ${esc(lobby.title)}` : `In a lobby on another map now: ${esc(lobby.title)}`,
             badges: p.onMap
                 ? `<span class="badge status-badge map-active-badge">&#x1F7E2; In ${aOrAn(map)} ${esc(map)} lobby now</span>`
                 : `<span class="badge server-badge" title="The lobby they're in now is on another map">In a lobby now</span>${lobby.map ? `<span class="badge server-badge" title="Map of the lobby they're in">${esc(lobby.map)}</span>` : ''}`,
-            footer: joinable ? `<a href="aoe2de://0/${esc(lobby.id)}" class="btn-join" style="margin-left: auto;">Join Lobby</a>` : ''
+            footer: lobbyCountHtml(lobby) + (alarm || join ? `<div class="card-actions">${alarm}${join}</div>` : '')
         };
     }
     if (game) {
@@ -1712,7 +1731,7 @@ function renderMaps(players) {
                     ${where.badges ? `<div class="tags-row" style="margin-top: 10px;">${where.badges}</div>` : ''}
                 </div>
             </div>
-            ${where.footer ? `<div class="card-footer">${where.footer}</div>` : ''}
+            ${where.footer ? `<div class="card-footer lobby-footer">${where.footer}</div>` : ''}
         </div>`;
     }).join('') + (mapPlayersMatched > players.length
         ? `<div class="spectate-more"><button type="button" class="clear-filters-btn" data-action="show-more-map-players"${mapPlayersPending ? ' disabled' : ''}>${mapPlayersPending === 'more' ? 'Loading&hellip;' : `Show more (${(mapPlayersMatched - players.length).toLocaleString()} more)`}</button></div>`
@@ -3131,6 +3150,12 @@ function lobbyAlarmButtonHtml(lobby) {
 }
 // In the button's own colour (an emoji bell is yellow, and vanishes on the gold of a set alarm)
 const BELL_ICON = '<svg class="lobby-alarm-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22zm7-6v-5a7 7 0 0 0-5.5-6.84V3.5a1.5 1.5 0 0 0-3 0v.66A7 7 0 0 0 5 11v5l-2 2v1h18v-1z"/></svg>';
+// The Players and Maps views show a lobby by its id: its button, from the lobby list ('' when it isn't listed)
+function alarmButtonFor(lobbyId) {
+    const id = String(lobbyId);
+    const l = lobbies.find(x => String(x.id) === id);
+    return l ? lobbyAlarmButtonHtml(l) : '';
+}
 function alarmButtonTitle(on) {
     return on ? 'Alarm on: this tab rings when the lobby is full. Click to turn it off' : 'Ring an alarm in this tab when this lobby is full';
 }
