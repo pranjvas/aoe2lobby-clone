@@ -79,8 +79,9 @@ INSTALL='
   { systemctl reload caddy || systemctl restart caddy; }
   sudo -u aoe2 bash -c "cd /opt/aoe2lobby && { [ $NEED_NPM = 0 ] || npm install --omit=dev --no-audit --no-fund; } && pm2 reload ecosystem.config.js --env production"
   cp package-lock.json /root/aoe2lobby-installed.lock
-  ok=0; for i in $(seq 15); do curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:3002/robots.txt && { ok=1; break; }; sleep 1; done
-  [ $ok = 1 ] || { echo "Health check failed: nothing answers on 127.0.0.1:3002" >&2; sudo -u aoe2 pm2 logs server --lines 30 --nostream || true; exit 3; }
+  # Up to a minute: the old server can take half a minute to stop and the new one some 20 s to load its data
+  ok=0; for i in $(seq 60); do curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:3002/robots.txt && { ok=1; break; }; sleep 1; done
+  [ $ok = 1 ] || { echo "Health check failed: nothing answers on 127.0.0.1:3002 after a minute" >&2; sudo -u aoe2 pm2 logs server --lines 30 --nostream || true; exit 3; }
   sudo -u aoe2 pm2 save
 '
 # The install step is safe to repeat, so retry it if the connection drops, but not after a failed check
