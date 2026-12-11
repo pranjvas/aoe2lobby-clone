@@ -779,6 +779,23 @@ function a2cText(v) {
     return s && !/^\[.*\]$/.test(s) ? s : null;
 }
 
+// A matchmaking game's title, which says what kind of game it is: "Ranked RM 1v1", "Ranked RM Team 4v4", "Ranked EW 1v1
+// (console)", "Quick Play EW 2v2". Three in four games in progress are matchmaking games (11 Dec 2026: 760 ranked and 109
+// Quick Play of 1,007), and every one of them read "Ranked match" or "Quick Play". The size comes from the teams.
+const MODE_SHORT = Object.assign(Object.create(null), { 'Random Map': 'RM', 'Empire Wars': 'EW', 'Death Match': 'DM' });
+function matchmakingTitle(board, isQuickPlay, mode, players) {
+    const sides = spectateSides(players);
+    const size = sides.length >= 2 && players.every(p => p.team !== null) ? sides.map(s => s.length).join('v') : '';
+    if (isQuickPlay) {
+        const qp = /^qp_(rm|ew|dm)/i.exec(board);
+        return ['Quick Play', qp ? qp[1].toUpperCase() : MODE_SHORT[mode] || '', size].filter(Boolean).join(' ');
+    }
+    const ranked = /^(rm|ew|dm)_(1v1|team)(_console)?$/.exec(board);
+    if (!ranked) return 'Ranked match';
+    const team = ranked[2] === 'team';
+    return `Ranked ${ranked[1].toUpperCase()} ${team ? (size ? `Team ${size}` : 'Team') : '1v1'}${ranked[3] ? ' (console)' : ''}`;
+}
+
 // One of its games in the detail shape, or null when it isn't a matchmaking game with a human in it. Every civ is shown,
 // also in a game that hides them (the owner's choice, 28 Nov 2026). Ratings here are the game's own ladder, as its list
 // gives them; buildSpectateCache adds every other ladder.
@@ -817,7 +834,7 @@ function companionGame(m) {
     const started = typeof m.started === 'string' ? Date.parse(m.started) : NaN;
     return {
         id,
-        title: isQuickPlay ? 'Quick Play' : 'Ranked match',
+        title: matchmakingTitle(board, isQuickPlay, a2cText(m.gameModeName), players),
         isRanked: !isQuickPlay,
         isQuickPlay,
         map: a2cText(m.mapName) || 'Unknown Map',
