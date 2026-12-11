@@ -139,7 +139,7 @@ ${body}
         </main>
         <footer class="seo-footer">
             <p><a href="/">Live lobbies</a> · <a href="/treaty-lobbies">Treaty lobbies</a> · <a href="/maps/">Maps</a> · <a href="/replay">Replay viewer</a> · <a href="/mods">Mods</a></p>
-            <p>${SITE_NAME} is a fan-made site and isn't affiliated with Microsoft, Xbox Game Studios, World's Edge or Forgotten Empires.</p>
+            <p>${SITE_NAME} is a fan-made <a href="/">Age of Empires 2 lobby browser</a>. It isn't affiliated with Microsoft, Xbox Game Studios, World's Edge or Forgotten Empires.</p>
         </footer>
     </div>
 ${body.includes('data-sortable') ? SORT_SCRIPT + '\n' : ''}${chatScript(chat)}    <!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "f2cacd7749024f8ba136403fdf2d8b78"}'></script><!-- End Cloudflare Web Analytics -->
@@ -175,7 +175,7 @@ function renderMapsIndex({ list, slugOf, since, stylesHref }) {
             <section class="glass-panel seo-panel">
                 <h1>Age of Empires II maps in custom lobbies</h1>
                 <p class="seo-lead">Every map seen in Age of Empires II: Definitive Edition multiplayer lobbies${sinceText}, busiest first: ${number(shown.length)} maps. Open one to see the players who join its lobbies most often, with their ratings and win rates, and its lobbies open right now.</p>
-                <p>The <a href="/">lobby list</a> shows every open lobby live, and its <strong>Maps</strong> tab lists all of a map's players, with sorting and search.</p>
+                <p>The <a href="/">AoE2 lobby browser</a> shows every open lobby live, and its <strong>Maps</strong> tab lists all of a map's players, with sorting and search.</p>
             </section>
             <section class="glass-panel seo-panel">
                 <h2>Maps by lobbies seen</h2>
