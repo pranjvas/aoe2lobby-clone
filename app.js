@@ -802,6 +802,8 @@ function setupEventListeners() {
             if (key === 'eloType') document.getElementById('mapsEloType').value = state.eloType;
             spectateLimit = SPECTATE_PAGE;
             applyFiltersAndRender();
+            // The players' numbers are for one ladder: the new one's come with the list again
+            if (key === 'eloType') fetchSpectate();
         });
     }
 
@@ -1750,6 +1752,7 @@ const SPECTATE_PAGE = 60;
 let spectateGames = [];
 let spectateLoaded = false;
 let spectateTimer = null;
+let spectateStatsLadder = null; // the ladder the list's player numbers are for (Elo Type when it was read)
 let spectateLimit = SPECTATE_PAGE;
 let spectateUpdatedAt = 0; // unix seconds of the server's snapshot
 let spectateStale = false; // the server says its snapshot is too old to show
@@ -1782,8 +1785,25 @@ function normalizeSpectatePlayer(p, civsHidden) {
         country: (!ai && typeof p.country === 'string' && /^[a-z]{2}$/i.test(p.country)) ? p.country.toLowerCase() : null,
         rating: ai ? null : finiteOrNull(p.rating),
         ratings: (!ai && p.ratings && typeof p.ratings === 'object') ? p.ratings : {},
-        stats: ai ? {} : ladderStats(p.stats, p.ratings) // the match page's per-ladder numbers (the list has none)
+        stats: ai ? {} : ladderStats(p.stats, p.ratings), // the match page's per-ladder numbers
+        // The list's numbers on the ladder its cards show (asked for with ?ladder=): [games, win %, streak, best]
+        listStats: !ai && Array.isArray(p.st) ? {
+            games: intIn(p.st[0], 0, Number.MAX_SAFE_INTEGER), winp: finiteOrNull(p.st[1]),
+            streak: intIn(p.st[2], -100000, 100000), highest: intIn(p.st[3], 1, 100000)
+        } : null
     };
+}
+
+// Under a name on a Spectate card: games, win rate, streak and best on the ladder its rating is from, as a game's page has
+function spectateStatsHtml(p) {
+    const s = p.listStats;
+    if (!s || spectateStatsLadder !== state.eloType) return '';
+    const parts = [];
+    if (s.games !== null) parts.push(`${esc(s.games.toLocaleString())} ${s.games === 1 ? 'game' : 'games'}`);
+    if (s.winp !== null && s.games) parts.push(`${esc(s.winp)}% win rate`);
+    if (s.streak) parts.push(`<span class="${s.streak > 0 ? 'rating-up' : 'rating-down'}" title="Current streak: wins (+) or losses (−) in a row">streak ${s.streak > 0 ? '+' + s.streak : '&minus;' + -s.streak}</span>`);
+    if (s.highest) parts.push(`best ${esc(s.highest)}`);
+    return parts.length ? `<span class="spectate-player-stats">${parts.join(' · ')}</span>` : '';
 }
 
 // { ladder: { rating, games, wins, winp, streak, highest } } for the Elo Type ladders the data has, numbers only
@@ -1834,7 +1854,10 @@ async function fetchSpectate() {
     clearTimeout(spectateTimer);
     if (state.currentView !== 'spectate') return;
     try {
-        const data = await fetch('/api/spectate?t=' + Date.now()).then(r => r.json());
+        // The players' numbers come for one ladder: the one the cards show (Elo Type, or each game's own with Auto)
+        const ladder = state.eloType;
+        const data = await fetch(`/api/spectate?ladder=${encodeURIComponent(ladder)}&t=${Date.now()}`).then(r => r.json());
+        spectateStatsLadder = ladder;
         spectateGames = (data && Array.isArray(data.games) ? data.games : []).flatMap(g => {
             try { const game = normalizeSpectateGame(g); return game ? [game] : []; }
             catch (e) { console.warn('Skipping a game that could not be shown:', e); return []; }
@@ -1939,6 +1962,7 @@ function spectateCardHtml(g) {
                             ${followButtonHtml(p)}
                             ${civChipHtml(p)}
                             ${p.kind === 'human' ? playerLinksHtml(p) : ''}
+                            ${p.kind === 'human' ? spectateStatsHtml(p) : ''}
                         </span>
                         <span class="player-elo">${r != null ? esc(r) : '&mdash;'}</span>
                     </div>`;

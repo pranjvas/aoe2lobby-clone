@@ -1210,6 +1210,16 @@ input.filter-active {
     font-size: 0.95rem;
 }
 
+/* Games, win rate, streak and best under a name (app.js spectateStatsHtml), on a line of its own */
+.spectate-teams .player-name { flex-wrap: wrap; row-gap: 3px; }
+.spectate-player-stats {
+    flex-basis: 100%;
+    font-size: 0.8rem;
+    font-weight: 400;
+    line-height: 1.4;
+    color: var(--text-primary);
+}
+
 .spectate-started {
     margin-top: 0.6rem;
     font-size: 0.85rem;

@@ -1267,9 +1267,34 @@ function buildSpectateCache(now) {
         snapAt: now,
         body: JSON.stringify({ updatedAt, stale: false, games: listGames }),
         index: JSON.stringify({ updatedAt, stale: false, games: indexGames }),
-        games: new Map(games.map(g => [g.id, g]))
+        games: new Map(games.map(g => [g.id, g])),
+        list: games, // with every player's stats, for the ladder lists below
+        ladderBodies: new Map()
     };
     spectateDirty = false;
+}
+
+// The list with each player's numbers on one ladder: st [games, win %, streak, best] (null where not known), as the
+// Spectate cards show under each name. Every ladder's stats for every player would double a list of some 700 KB that a
+// page reads every 15 s, so the page asks for the ladder its cards show: ?ladder=auto (each game's own, the one its
+// ratings are on) or a ladder id (Elo Type). Built when first asked for, until the list is built again.
+function spectateLadderBody(cache, ladder) {
+    if (!cache.list || !(ladder === 'auto' || ladder === '0' || RELIC_LADDERS.includes(ladder))) return cache.body;
+    let body = cache.ladderBodies.get(ladder);
+    if (body) return body;
+    const games = cache.list.map(({ source, ...g }) => {
+        const board = ladder === 'auto' ? g.ladder : ladder;
+        return {
+            ...g,
+            players: g.players.map(({ country, stats, ...p }) => {
+                const s = board !== null && board !== undefined && stats ? stats[board] : null;
+                return s ? { ...p, st: [s.games ?? null, s.winp ?? null, s.streak ?? null, s.highest ?? null] } : p;
+            })
+        };
+    });
+    body = JSON.stringify({ updatedAt: Math.floor(cache.snapAt / 1000), stale: false, games });
+    cache.ladderBodies.set(ladder, body);
+    return body;
 }
 
 // Usable while either source is: Relic's list read lately, or aoe2companion's socket up. Otherwise the list shows no
@@ -1591,11 +1616,11 @@ function settleWithin(promise, ms) {
 }
 
 // The list ("body") or the index: both are empty and stale while the snapshot is too old to show
-async function serveSpectateList(res, which = 'body') {
+async function serveSpectateList(res, which = 'body', ladder = null) {
     let body;
     try {
         const cache = await freshSpectate();
-        body = cache[which];
+        body = which === 'body' && ladder ? spectateLadderBody(cache, ladder) : cache[which];
         if (!body) body = JSON.stringify({ updatedAt: null, stale: true, games: [] });
         else if (!spectateFresh(cache)) {
             body = JSON.stringify({ updatedAt: Math.floor(cache.snapAt / 1000), stale: true, games: [] });
@@ -3892,7 +3917,7 @@ async function handleRequest(req, res) {
         return;
     }
     if (pathname === '/api/spectate') {
-        await serveSpectateList(res);
+        await serveSpectateList(res, 'body', new URLSearchParams(req.url.split('?')[1] || '').get('ladder'));
         return;
     }
     if (pathname === '/api/spectate/index') {
