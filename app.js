@@ -1100,11 +1100,12 @@ function passwordBadge(item) {
     return item.isPasswordProtected ? '<span class="badge password-badge" title="The game asks for a password when you join">&#x1F511; Password</span>' : '';
 }
 
-// Everything shown on a card except the live player list / count / status, which update in place
+// Everything shown on a card except the live player list / count / status, which update in place. Full or not too: a
+// full lobby has no Alarm button, so a lobby full by its count (4/4) that opens slots (4/6) is drawn again with one
 function lobbyDetailsKey(lobby) {
     return JSON.stringify([lobby.host, lobby.elo, lobby.title, lobby.map, lobby.type, lobby.matchType, lobby.mapSize,
         lobby.population, lobby.speed, lobby.modInfo, lobby.startingAge, lobby.resources, lobby.treaty, lobby.isPlaying, lobby.server,
-        lobby.isPasswordProtected, lobby.createdTime]);
+        lobby.isPasswordProtected, lobby.createdTime, lobbyIsFull(lobby)]);
 }
 
 function renderSettingBadges(lobby) {
