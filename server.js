@@ -3774,10 +3774,26 @@ async function serveTreatyPage(res) {
     }
 }
 
-// The home page, the treaty page, the replay viewer, /maps/ and every map page busy enough to be indexed
+// /spectate: the games in progress, as of the Spectate list's last build (none while that list isn't current)
+async function serveSpectateListPage(res) {
+    try {
+        await sendCached(res, 'spectate', async () => {
+            const cache = await freshSpectate();
+            const games = spectateFresh(cache) ? [...cache.games.values()].filter(g => !g.endedAt) : [];
+            const body = MapPages.renderSpectatePage({ games, at: cache.at || null, mapLink: mapLinksOrNone(), stylesHref, isMatchId });
+            return { status: 200, body };
+        });
+    } catch (e) {
+        console.error('Spectate page failed:', e.message);
+        res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '60' });
+        res.end('Games in progress unavailable, try again in a minute.');
+    }
+}
+
+// The home page, the treaty page, the spectate page, the replay viewer, /maps/ and every map page busy enough to be indexed
 async function serveSitemap(res) {
     await sendCached(res, 'sitemap', () => {
-        const urls = [{ path: '/' }, { path: '/treaty-lobbies' }, { path: '/replay' }];
+        const urls = [{ path: '/' }, { path: '/treaty-lobbies' }, { path: '/spectate' }, { path: '/replay' }];
         if (pvMods.mods.length) urls.push({ path: '/mods', lastmod: Math.max(0, ...pvMods.mods.map(m => Date.parse(m.updated || '') || 0)) || null });
         try {
             const { maps, slugOf } = mapSlugs();
@@ -3943,6 +3959,8 @@ async function handleRequest(req, res) {
     if (pathname === '/index.html') return redirect(res, '/');
     if (pathname === '/treaty-lobbies') return serveTreatyPage(res);
     if (pathname === '/treaty-lobbies/' || pathname === '/treaty') return redirect(res, '/treaty-lobbies');
+    if (pathname === '/spectate') return serveSpectateListPage(res);
+    if (pathname === '/spectate/') return redirect(res, '/spectate');
     if (pathname.startsWith('/api/spectate/')) {
         const id = pathname.slice('/api/spectate/'.length);
         if (!isMatchId(id)) {

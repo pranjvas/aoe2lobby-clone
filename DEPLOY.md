@@ -40,6 +40,10 @@ thumbnails in `mod-thumbs/<id>.jpg` (the CSP allows images from this site only),
 games in progress using each now. The mod site and its API answer only signed-in visitors, so the file is updated by hand
 from pv's My Mods page on ageofempires.com.
 
+`/spectate` (built by the server, `renderSpectatePage` in `map-pages.js`, rebuilt every two minutes) is the Spectate list as a page
+search engines can read: the highest-rated games in progress, the newest lobby games and the maps being played. Its button
+opens the home page's Spectate view (`/?view=spectate`). Match pages (`/spectate/<id>`) stay out of search results.
+
 Both name the page version (`app.js?v=` in `index.html`). A page opened before a deploy sees a different one when its
 stream reconnects after the restart and reloads itself, so bump `?v=` whenever `app.js` changes.
 

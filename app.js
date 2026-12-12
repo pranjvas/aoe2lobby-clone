@@ -58,6 +58,13 @@ if (linkedTreaty === 'any' || linkedTreaty === 'none') {
     history.replaceState(null, '', '/' + location.hash);
 }
 
+// The spectate page's link (/?view=spectate) opens the Spectate view
+const linkedView = location.pathname === '/' ? new URLSearchParams(location.search).get('view') : null;
+if (linkedView === 'spectate') {
+    state.currentView = 'spectate';
+    history.replaceState(null, '', '/' + location.hash);
+}
+
 // Filters that narrow the lobby list: [state key, DOM select id or null, label]
 const LOBBY_FILTERS = [
     ['gameType', 'gameTypeFilter', 'Game Type'], ['map', 'mapFilter', 'Map'], ['minElo', 'eloFilter', 'Min ELO'],

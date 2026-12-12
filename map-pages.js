@@ -138,7 +138,7 @@ function page({ title, description, path, indexable, jsonLd, body, stylesHref, c
 ${body}
         </main>
         <footer class="seo-footer">
-            <p><a href="/">Live lobbies</a> · <a href="/treaty-lobbies">Treaty lobbies</a> · <a href="/maps/">Maps</a> · <a href="/replay">Replay viewer</a> · <a href="/mods">Mods</a></p>
+            <p><a href="/">Live lobbies</a> · <a href="/treaty-lobbies">Treaty lobbies</a> · <a href="/spectate">Spectate</a> · <a href="/maps/">Maps</a> · <a href="/replay">Replay viewer</a> · <a href="/mods">Mods</a></p>
             <p>${SITE_NAME} is a fan-made <a href="/">Age of Empires 2 lobby browser</a>. It isn't affiliated with Microsoft, Xbox Game Studios, World's Edge or Forgotten Empires.</p>
         </footer>
     </div>
@@ -411,6 +411,154 @@ ${listSection}
     });
 }
 
+// --- /spectate: the games in progress ------------------------------------------------------------------------------------
+// What the home page's Spectate view lists (the server's games in progress), as a page of its own: the highest-rated
+// games, the newest lobby games and the busiest maps. Each game links its match page and the game's own spectate link.
+const SPECTATE_TOP = 30;   // highest-rated games listed
+const SPECTATE_LOBBY = 20; // newest lobby games listed
+const SPECTATE_MAPS = 12;  // maps listed by games in progress
+
+// A game's sides: its teams in order, then each player with no team (as server.js's spectateSides)
+function gameSides(players) {
+    const teams = new Map(), solo = [];
+    for (const p of players) {
+        if (p.team === null || p.team === undefined) solo.push([p]);
+        else if (teams.has(p.team)) teams.get(p.team).push(p);
+        else teams.set(p.team, [p]);
+    }
+    return [...[...teams.keys()].sort((a, b) => a - b).map(t => teams.get(t)), ...solo];
+}
+const gamePlayers = g => (Array.isArray(g.players) ? g.players : []).filter(p => p && typeof p === 'object');
+// "4v4" when every player has a team, else "5 players"
+function gameShape(g) {
+    const players = gamePlayers(g), sides = gameSides(players);
+    if (sides.length >= 2 && players.every(p => p.team !== null && p.team !== undefined)) return sides.map(s => s.length).join('v');
+    return `${players.length} player${players.length === 1 ? '' : 's'}`;
+}
+// The average rating of the game's rated players (each on the game's own ladder), or null with fewer than two
+function gameRating(g) {
+    const ratings = gamePlayers(g).filter(p => p.kind === 'human' && Number.isFinite(p.rating)).map(p => p.rating);
+    return ratings.length >= 2 ? Math.round(ratings.reduce((a, b) => a + b, 0) / ratings.length) : null;
+}
+const isLobbyGame = g => !g.isRanked && !g.isQuickPlay;
+// "Ranked RM 1v1", "Quick Play RM 2v2" (the matchmaking games' own titles) or "Lobby game"
+function gameKind(g) {
+    if (isLobbyGame(g)) return 'Lobby game';
+    return typeof g.title === 'string' && g.title ? g.title : g.isRanked ? 'Ranked' : 'Quick Play';
+}
+// "Name (1850, Mayans)": the rating and civ when known; a game that hides civs never shows them
+function gamePlayerHtml(p, g) {
+    if (p.kind !== 'human') return 'AI';
+    const facts = [Number.isFinite(p.rating) ? String(Math.round(p.rating)) : '', !g.civsHidden && typeof p.civ === 'string' ? esc(p.civ) : ''].filter(Boolean);
+    return esc(clip(String(p.name || 'Player'), 30)) + (facts.length ? ` (${facts.join(', ')})` : '');
+}
+function gameItem(g, mapLink, isMatchId) {
+    const players = gamePlayers(g), sides = gameSides(players);
+    const map = lobbyMapName(g);
+    const head = isLobbyGame(g) ? clip(lobbyTitle(g.title), 80)
+        : players.length === 2 ? `${clip(String(players[0].name || 'Player'), 30)} vs ${clip(String(players[1].name || 'Player'), 30)}`
+        : `${map} ${gameShape(g)}`;
+    const rating = gameRating(g);
+    const started = Number.isFinite(g.startTime) ? new Date(g.startTime * 1000).toISOString().slice(11, 16) : '';
+    const facts = [
+        mapNameHtml(map, mapLink),
+        esc(isLobbyGame(g) ? `Lobby game, ${gameShape(g)}` : gameKind(g)),
+        rating !== null ? `average rating ${rating}` : '',
+        started ? `started ${started} UTC` : '',
+        g.server ? esc(g.server) : ''
+    ].filter(Boolean).join(' · ');
+    const id = String(g.id);
+    const actions = isMatchId(id)
+        ? `<a class="seo-join" href="/spectate/${esc(id)}">Details</a> <a class="seo-join" href="aoe2de://1/${esc(id)}" title="Opens Age of Empires II: DE as a spectator">Watch</a>` : '';
+    const matchup = sides.map(s => s.map(p => gamePlayerHtml(p, g)).join(', ')).join(' <strong>vs</strong> ');
+    return `                    <li><span class="seo-lobby-title">${esc(head)}</span> <span class="seo-lobby-facts">${facts}</span> ${actions}
+                        <div class="seo-lobby-facts">${matchup}</div></li>`;
+}
+
+// games: the games in progress (none when the list isn't current); at: when the list was built (ms)
+function renderSpectatePage({ games, at, mapLink, stylesHref, isMatchId }) {
+    const path = '/spectate';
+    const crumbs = breadcrumbs([{ name: 'Lobbies', path: '/' }, { name: 'Spectate', path }]);
+    const asOf = at ? `${new Date(at).toISOString().slice(11, 16)} UTC` : '';
+    const n = games.length;
+    const ranked = games.filter(g => g.isRanked).length, quick = games.filter(g => g.isQuickPlay).length;
+    const lobbyGames = games.filter(isLobbyGame);
+    const top = games.map(g => [g, gameRating(g)]).filter(([, r]) => r !== null).sort((a, b) => b[1] - a[1] || b[0].startTime - a[0].startTime)
+        .slice(0, SPECTATE_TOP).map(([g]) => g);
+    const newest = [...lobbyGames].sort((a, b) => b.startTime - a.startTime).slice(0, SPECTATE_LOBBY);
+    const maps = settingCounts(games, lobbyMapName).slice(0, SPECTATE_MAPS);
+    const liveLink = '<a href="/?view=spectate">live Spectate list</a>';
+
+    const section = (title, list, note) => !list.length ? '' : `
+            <section class="glass-panel seo-panel">
+                <h2>${title}</h2>
+                <ul class="seo-lobbies">
+${list.map(g => gameItem(g, mapLink, isMatchId)).join('\n')}
+                </ul>
+                <p class="seo-note">${note}</p>
+            </section>`;
+    const lists = n
+        ? section('Highest-rated AoE2 games in progress', top, `The ${top.length} games with the highest average rating, of ${number(n)} in progress${asOf ? ` as of ${asOf}` : ''}. Each rating is the player's rating on the game's own ladder. The ${liveLink} has them all, with search and filters.`)
+            + section('Lobby games you can watch', newest, `The newest of ${number(lobbyGames.length)} lobby ${lobbyGames.length === 1 ? 'game' : 'games'} in progress: games from public lobbies that allow spectators, listed from the moment the lobby launches.`)
+            + (maps.length < 2 ? '' : `
+            <section class="glass-panel seo-panel">
+                <h2>Maps being played now</h2>
+                <ul class="seo-facts">
+${maps.map(([map, count]) => `                    <li>${mapNameHtml(map, mapLink)}: ${number(count)} ${count === 1 ? 'game' : 'games'} in progress</li>`).join('\n')}
+                </ul>
+            </section>`)
+        : `
+            <section class="glass-panel seo-panel">
+                <h2>Games in progress</h2>
+                <p>No game in progress is listed right now. The ${liveLink} shows games the moment they start.</p>
+            </section>`;
+
+    const body = `${crumbs.html}
+            <section class="glass-panel seo-panel">
+                <h1>AoE2 live games to spectate</h1>
+                <p class="seo-lead">Age of Empires II: DE games in progress that you can watch: ranked and Quick Play games, and games from public lobbies that allow spectators. Each game shows its map, its players with their ratings and civilizations, and a Watch link that opens it in the game as a spectator.</p>
+                ${n ? `<p class="seo-stats"><span><strong>${number(n)}</strong> ${n === 1 ? 'game' : 'games'} in progress</span><span><strong>${number(ranked)}</strong> ranked</span><span><strong>${number(quick)}</strong> Quick Play</span><span><strong>${number(lobbyGames.length)}</strong> from lobbies</span>${asOf ? `<span>as of <strong>${asOf}</strong></span>` : ''}</p>` : ''}
+                <p><a class="seo-button" href="/?view=spectate">Open the live Spectate list</a></p>
+            </section>${lists}
+            <section class="glass-panel seo-panel">
+                <h2>Spectating Age of Empires II games</h2>
+                <details>
+                    <summary>How do I spectate an AoE2 game?</summary>
+                    <p>Press <strong>Watch</strong> on a game. Your browser opens Age of Empires II: DE and joins that game as a spectator; the game needs to be installed and you need to be signed in. <strong>Details</strong> opens the game's own page on this site, with a link you can share.</p>
+                </details>
+                <details>
+                    <summary>Why does a game start late when I spectate?</summary>
+                    <p>A game can have a spectator delay, so that players can't watch their own game to scout. Spectators then see the game that many minutes behind. In the ${liveLink}, the Spectate button of a game that has just started shows a countdown until its delay has passed.</p>
+                </details>
+                <details>
+                    <summary>Which games are listed?</summary>
+                    <p>Ranked and Quick Play games in progress, and games from public lobbies that allow spectators. This page is rebuilt every two minutes and shows the highest-rated games and the newest lobby games; the ${liveLink} updates by itself and has every game, with search by player, map or title, filters by game type and server, and sorting. Quick Play has a rating of its own that the live data doesn't include, so Quick Play games show no ratings.</p>
+                </details>
+                <details>
+                    <summary>Can I watch a game after it has ended?</summary>
+                    <p>Yes. A finished game's page shows the winner and the rating changes, and the <a href="/replay">replay viewer</a> plays the game back in your browser from its replay file, with no game needed.</p>
+                </details>
+                <details>
+                    <summary>Can I get an alert when a player starts a game?</summary>
+                    <p>Yes. Press the star next to a player's name in the ${liveLink} or on a game's page to follow them. While AoE2Lobby.online is open in a tab, you get an alert when they start a game you can watch.</p>
+                </details>
+                <p>Looking for a game to play instead? The <a href="/">AoE2 lobby browser</a> lists every open lobby, and <a href="/treaty-lobbies">treaty lobbies</a> have a page of their own.</p>
+            </section>`;
+
+    const description = n
+        ? `${number(n)} Age of Empires II: DE games in progress to spectate now: ranked, Quick Play and lobby games, with every player's rating and civilization. Watch in game in one click.`
+        : 'Age of Empires II: DE games in progress to spectate: ranked, Quick Play and lobby games, with every player\'s rating and civilization. Watch in game in one click.';
+    return page({
+        title: `AoE2 Spectate – live Age of Empires 2 games to watch | ${SITE_NAME}`,
+        description: clip(description, 200),
+        path,
+        indexable: true,
+        jsonLd: { '@context': 'https://schema.org', '@graph': [crumbs.jsonLd, { '@type': 'CollectionPage', name: 'AoE2 live games to spectate', url: SITE_URL + path, about: { '@type': 'VideoGame', name: 'Age of Empires II: Definitive Edition' } }] },
+        body,
+        stylesHref
+    });
+}
+
 // /maps/<slug>: the map's numbers, its open lobbies (lobbies: the current list, already narrowed to this map), its
 // TOP_PLAYERS most frequent players and links to other busy maps
 function renderMapPage({ map, slug, rank, since, players, lobbies, lobbiesAt, related, slugOf, stylesHref, isMatchId }) {
@@ -611,5 +759,5 @@ module.exports = {
     SITE_URL, INDEX_MIN_PLAYERS, INDEX_MIN_LOBBIES, TOP_PLAYERS,
     mapSlug, slugIndex, isIndexable, mapPath, mainLadder,
     renderMapsIndex, renderMapPage, renderModsPage, renderNotFound, renderSitemap, popularMapsHtml, lobbySnapshotHtml,
-    renderTreatyPage, treatyMinutes
+    renderTreatyPage, renderSpectatePage, treatyMinutes
 };
