@@ -3420,6 +3420,27 @@ function recordMapSnapshot(lobbies, now) {
     } catch (e) {
         console.error('Map history: snapshot not saved:', e.message);
     }
+    // The lobbies with a treaty, for /treaty-lobbies' "last 7 days" (Relic's lobbies only, as above). The map as its card
+    // names it, none while only its id is known; a setting only when the lobby says it.
+    const setting = v => (typeof v === 'string' && v && v !== 'Unknown') || typeof v === 'number' ? String(v).slice(0, 40) : null;
+    const treatyLobbies = [];
+    for (const lobby of lobbies) {
+        const treaty = parseInt(lobby.treaty, 10) || 0;
+        if (treaty <= 0 || typeof lobby.id !== 'number') continue;
+        const name = typeof lobby.map === 'string' ? lobby.map.trim() : '';
+        const map = !name || name === 'Unknown Map' || /^Map #\d+$/.test(name) ? null
+            : ['my map', 'custom map'].includes(name.toLowerCase()) ? 'Custom Scenario' : name.slice(0, 120);
+        const players = Array.isArray(lobby.players) ? lobby.players.length : 0;
+        treatyLobbies.push({
+            id: lobby.id, map, treaty, age: setting(lobby.startingAge), resources: setting(lobby.resources), population: setting(lobby.population),
+            players, filled: players > 0 && players >= (Number(lobby.maxPlayers) || 8)
+        });
+    }
+    try {
+        mapHistoryWriter.recordTreatyLobbies(treatyLobbies, now);
+    } catch (e) {
+        console.error('Treaty history: snapshot not saved:', e.message);
+    }
 }
 const MAP_LIST_MAX = 1000; // maps in the picker, most lobbies first
 const MAP_PAGE_MAX = 1000; // players per request (the page asks for 60 at a time, and up to what it shows to refresh)
@@ -3789,7 +3810,9 @@ async function serveTreatyPage(res) {
             const { at, list } = await currentLobbyList();
             const open = list.filter(l => !l.isPlaying);
             const lobbies = open.filter(l => MapPages.treatyMinutes(l) > 0);
-            const body = MapPages.renderTreatyPage({ lobbies, openCount: open.length, lobbiesAt: at || null, mapLink: mapLinksOrNone(), stylesHref, isMatchId });
+            const now = Date.now();
+            const history = mapHistory.treatyStats(now - MapPages.TREATY_HISTORY_MS);
+            const body = MapPages.renderTreatyPage({ lobbies, openCount: open.length, lobbiesAt: at || null, history, now, mapLink: mapLinksOrNone(), stylesHref, isMatchId });
             return { status: 200, body };
         });
     } catch (e) {

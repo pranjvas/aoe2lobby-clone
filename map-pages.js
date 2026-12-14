@@ -332,8 +332,46 @@ function settingCounts(lobbies, pick) {
     return [...counts].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
 }
 
-// lobbies: the open lobbies with a treaty; openCount: every open lobby; mapLink as for the snapshot
-function renderTreatyPage({ lobbies, openCount, lobbiesAt, mapLink, stylesHref, isMatchId }) {
+// The page's "last 7 days": the treaty lobbies the server has counted (map-history.js, treatyStats), shown once they cover
+// a day and are enough to say something
+const TREATY_HISTORY_MS = 7 * 24 * 3600 * 1000;
+const TREATY_HISTORY_MIN_SPAN = 24 * 3600 * 1000;
+const TREATY_HISTORY_MIN_LOBBIES = 20;
+
+// history: treatyStats' answer for the last TREATY_HISTORY_MS (or null); now: when it was read
+function treatyHistoryHtml(history, now, mapLink) {
+    if (!history || !history.recordedSince || history.total < TREATY_HISTORY_MIN_LOBBIES) return '';
+    const start = Math.max(history.recordedSince, now - TREATY_HISTORY_MS);
+    const span = now - start;
+    if (span < TREATY_HISTORY_MIN_SPAN) return '';
+    const whole = history.recordedSince <= now - TREATY_HISTORY_MS;
+    const days = span / (24 * 3600 * 1000);
+    const list = (pairs, fmt = v => esc(v)) => pairs.map(([v, c]) => `${fmt(v)} (${number(c)})`).join(', ');
+    const hour = h => `${String(h).padStart(2, '0')}:00–${String((h + 1) % 24).padStart(2, '0')}:00`;
+    const facts = [
+        ['Treaty length', list(history.treaty, v => `${esc(v)} min`)],
+        ['Most played maps', list(history.maps, v => mapNameHtml(String(v), mapLink))],
+        ['Starting age', list(history.ages)],
+        ['Resources', list(history.resources)],
+        ['Population', list(history.population)],
+        ['Busiest hours (UTC)', list(history.hours.slice(0, 4), hour)]
+    ].filter(([, text]) => text).map(([label, text]) => `                    <li><strong>${label}:</strong> ${text}</li>`);
+    const perDay = Math.round(history.total / days);
+    const quiet = history.hours.length === 24 ? history.hours[history.hours.length - 1] : null;
+    const quietest = quiet ? ` The quietest hour was ${hour(quiet[0])} UTC, with ${number(quiet[1])} ${quiet[1] === 1 ? 'lobby' : 'lobbies'}.` : '';
+    return `
+            <section class="glass-panel seo-panel">
+                <h2>${whole ? 'Treaty lobbies in the last 7 days' : `Treaty lobbies since ${date(start)}`}</h2>
+                <p>${number(history.total)} Age of Empires II: DE lobbies with a treaty opened ${whole ? 'in the last 7 days' : `since ${date(start)}`}, about ${number(perDay)} a day; ${number(history.filled)} of them filled every slot. Counted from the lobby list every 15 seconds; each lobby counts once, with the settings it had last.${quietest}</p>
+                <ul class="seo-facts">
+${facts.join('\n')}
+                </ul>
+            </section>`;
+}
+
+// lobbies: the open lobbies with a treaty; openCount: every open lobby; mapLink as for the snapshot; history and now as
+// for treatyHistoryHtml
+function renderTreatyPage({ lobbies, openCount, lobbiesAt, history = null, now = Date.now(), mapLink, stylesHref, isMatchId }) {
     const path = '/treaty-lobbies';
     const crumbs = breadcrumbs([{ name: 'Lobbies', path: '/' }, { name: 'Treaty lobbies', path }]);
     const asOf = lobbiesAt ? `${new Date(lobbiesAt).toISOString().slice(11, 16)} UTC` : '';
@@ -380,7 +418,7 @@ ${facts.join('\n')}
             <section class="glass-panel seo-panel">
                 <h2>Treaty lobbies you can join</h2>
 ${listSection}
-            </section>${settings}
+            </section>${settings}${treatyHistoryHtml(history, now, mapLink)}
             <section class="glass-panel seo-panel">
                 <h2>Finding treaty games in Age of Empires II</h2>
                 <details>
@@ -759,5 +797,5 @@ module.exports = {
     SITE_URL, INDEX_MIN_PLAYERS, INDEX_MIN_LOBBIES, TOP_PLAYERS,
     mapSlug, slugIndex, isIndexable, mapPath, mainLadder,
     renderMapsIndex, renderMapPage, renderModsPage, renderNotFound, renderSitemap, popularMapsHtml, lobbySnapshotHtml,
-    renderTreatyPage, renderSpectatePage, treatyMinutes
+    renderTreatyPage, renderSpectatePage, treatyMinutes, TREATY_HISTORY_MS
 };

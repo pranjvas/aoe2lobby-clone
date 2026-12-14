@@ -55,7 +55,14 @@ CREATE TABLE IF NOT EXISTS map_players (
     PRIMARY KEY (map, player)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS map_players_top ON map_players (map, n DESC, last DESC);
+CREATE TABLE IF NOT EXISTS treaty_lobbies (
+    id TEXT PRIMARY KEY, first INTEGER NOT NULL, last INTEGER NOT NULL, map TEXT, treaty INTEGER NOT NULL,
+    age TEXT, resources TEXT, population TEXT, players INTEGER NOT NULL, filled INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS treaty_lobbies_first ON treaty_lobbies (first);
 `;
+// treaty_lobbies (the /treaty-lobbies page's "last 7 days"): one row per lobby seen with a treaty, from when it was first
+// seen; its settings as last seen (a host may change them), the most players it had, and whether every slot was taken.
 
 class MapHistoryWriter {
     constructor(file = DB_PATH, legacyJson = LEGACY_JSON_PATH) {
@@ -78,6 +85,11 @@ class MapHistoryWriter {
             stats = CASE WHEN excluded.stats IS NULL THEN stats WHEN stats IS NULL OR json_valid(stats) = 0 THEN excluded.stats
                 ELSE json_patch(stats, excluded.stats) END,
             last = MAX(last, excluded.last)`);
+        this.upTreaty = this.db.prepare(`INSERT INTO treaty_lobbies (id, first, last, map, treaty, age, resources, population, players, filled)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET last = MAX(last, excluded.last), map = COALESCE(excluded.map, map), treaty = excluded.treaty,
+            age = COALESCE(excluded.age, age), resources = COALESCE(excluded.resources, resources),
+            population = COALESCE(excluded.population, population), players = MAX(players, excluded.players), filled = MAX(filled, excluded.filled)`);
         if (!this.getMeta.get('since')) this.start(legacyJson);
         // Lobbies counted before a restart, so a restart doesn't count them again
         try {
@@ -165,6 +177,23 @@ class MapHistoryWriter {
         }
     }
 
+    // The lobbies of one snapshot that have a treaty: [{ id, map, treaty (minutes), age, resources, population, players,
+    // filled }]. Its own transaction, so a failure here never costs the map counts above.
+    recordTreatyLobbies(lobbies, now) {
+        if (!this.db || !lobbies.length) return;
+        this.db.exec('BEGIN');
+        try {
+            for (const l of lobbies) {
+                this.upTreaty.run(String(l.id), now, now, l.map ?? null, l.treaty, l.age ?? null, l.resources ?? null,
+                    l.population ?? null, Number(l.players) || 0, l.filled ? 1 : 0);
+            }
+            this.db.exec('COMMIT');
+        } catch (e) {
+            try { this.db.exec('ROLLBACK'); } catch (_) { }
+            throw e;
+        }
+    }
+
     close() {
         if (this.db) this.db.close();
         this.db = null;
@@ -230,9 +259,41 @@ class MapHistoryReader {
         return Number(row?.n) || 0;
     }
 
+    // The treaty lobbies first seen from `since` (ms) on: { recordedSince (the first lobby ever counted), total, filled,
+    // treaty, maps, ages, resources, population, hours: [[value, lobbies]], most first }. hours are UTC (0-23).
+    // null while nothing can be read (no file yet, or a file from before treaty_lobbies existed).
+    treatyStats(since, top = 10) {
+        if (!this.open()) return null;
+        try {
+            if (!this.treatyStmts) {
+                const group = col => this.db.prepare(`SELECT ${col} AS v, COUNT(*) AS n FROM treaty_lobbies
+                    WHERE first >= ? AND ${col} IS NOT NULL GROUP BY ${col} ORDER BY n DESC, v LIMIT ?`);
+                this.treatyStmts = {
+                    first: this.db.prepare('SELECT MIN(first) AS first FROM treaty_lobbies'),
+                    total: this.db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(filled), 0) AS filled FROM treaty_lobbies WHERE first >= ?'),
+                    treaty: group('treaty'), maps: group('map'), ages: group('age'), resources: group('resources'),
+                    population: group('population'), hours: group('(first / 3600000) % 24')
+                };
+            }
+            const s = this.treatyStmts;
+            const rows = stmt => stmt.all(since, top).map(r => [r.v, Number(r.n)]);
+            const total = s.total.get(since);
+            return {
+                recordedSince: Number(s.first.get()?.first) || null,
+                total: Number(total?.n) || 0, filled: Number(total?.filled) || 0,
+                treaty: rows(s.treaty), maps: rows(s.maps), ages: rows(s.ages), resources: rows(s.resources),
+                population: rows(s.population), hours: s.hours.all(since, 24).map(r => [Number(r.v), Number(r.n)])
+            };
+        } catch (e) {
+            this.treatyStmts = null;
+            return null;
+        }
+    }
+
     close() {
         if (this.db) this.db.close();
         this.db = null;
+        this.treatyStmts = null;
         this.byCount.clear();
     }
 }
