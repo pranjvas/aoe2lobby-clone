@@ -13,6 +13,10 @@ const LEGACY_JSON_PATH = path.join(__dirname, 'scraped_map_players_v2.json');
 const GENERIC_MAPS = new Set(['unknown map', 'my map', 'custom map', '']);
 // A lobby gone from the feed this long has closed; a shorter gap (a snapshot that missed it) isn't counted twice
 const LIVE_KEEP_MS = 2 * 60 * 1000;
+// Both connections map the file into memory. Every read here blocks the whole server, and the machine empties the system's
+// file cache once an hour (its image's /etc/cron.hourly/free): read through that cache, the next write, map list and map
+// page then took 5-9 s from disk. Pages mapped into a process stay. A limit well over the file's size (86 MB in Dec 2026).
+const MMAP_PRAGMA = 'PRAGMA mmap_size = 1073741824;';
 
 let sqlite;
 function sqliteModule() {
@@ -71,7 +75,7 @@ class MapHistoryWriter {
         const m = sqliteModule();
         if (!m) return;
         this.db = new m.DatabaseSync(file);
-        this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
+        this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;' + MMAP_PRAGMA);
         this.db.exec(SCHEMA);
         this.getMeta = this.db.prepare('SELECT value FROM meta WHERE key = ?');
         this.setMeta = this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
@@ -214,7 +218,7 @@ class MapHistoryReader {
         if (!m || !fs.existsSync(this.file)) return null;
         try {
             this.db = new m.DatabaseSync(this.file, { readOnly: true });
-            this.db.exec('PRAGMA busy_timeout = 2000;');
+            this.db.exec('PRAGMA busy_timeout = 2000;' + MMAP_PRAGMA);
             this.metaStmt = this.db.prepare('SELECT value FROM meta WHERE key = ?');
             this.mapsStmt = this.db.prepare('SELECT m.name, m.lobbies, m.last, (SELECT COUNT(*) FROM map_players p WHERE p.map = m.name) AS players FROM maps m');
         } catch (e) {
