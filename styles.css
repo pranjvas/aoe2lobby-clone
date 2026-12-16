@@ -1057,6 +1057,62 @@ select:focus, select:hover {
     color: var(--gold-primary);
 }
 
+/* What the page is, above the lobby filters */
+.lobbies-intro {
+    margin: 0 0 1rem;
+    padding: 0 0.5rem;
+    color: var(--text-secondary);
+    font-size: 0.95rem;
+    line-height: 1.5;
+}
+
+.lobbies-intro a {
+    color: var(--gold-primary);
+}
+
+/* Phones: the lobby filters fold behind a button (app.js updateFiltersToggle), so the lobbies start on the first screen */
+.filters-toggle {
+    display: none;
+}
+
+@media (max-width: 768px) {
+    #lobbyFilters {
+        gap: 0.75rem;
+        padding: 1rem;
+    }
+    .filters-toggle {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        width: 100%;
+        padding: 0.6rem 1rem;
+        border: 1px solid var(--border-color);
+        border-radius: 6px;
+        background: rgba(0, 0, 0, 0.3);
+        color: var(--text-primary);
+        font: 500 0.9rem var(--font-body);
+        cursor: pointer;
+    }
+    .filters-toggle::after {
+        content: '';
+        width: 0.45rem;
+        height: 0.45rem;
+        border: solid var(--text-secondary);
+        border-width: 0 2px 2px 0;
+        transform: translateY(-2px) rotate(45deg);
+    }
+    .filters-open .filters-toggle::after {
+        transform: translateY(2px) rotate(225deg);
+    }
+    .filters-toggle.filter-active {
+        border-color: var(--gold-primary);
+        color: var(--gold-primary);
+    }
+    #lobbyFilters:not(.filters-open) .filter-controls {
+        display: none;
+    }
+}
+
 /* "Clear filters": next to the lobby count, and inside the empty state */
 .clear-filters-btn {
     margin-left: 0.75rem;
@@ -2462,6 +2518,17 @@ th[aria-sort="ascending"] .seo-sort::after {
 .nav-mods-link:hover .nav-mods-icon,
 .nav-mods-link:focus-visible .nav-mods-icon {
     transform: rotate(-12deg) scale(1.08);
+}
+
+/* Small phones: the header's name and Mods link fit side by side */
+@media (max-width: 480px) {
+    .nav-logo h1 {
+        font-size: 1.5rem;
+    }
+    .nav-mods-link {
+        padding: 0.35rem 0.75rem 0.35rem 0.55rem;
+        font-size: 0.85rem;
+    }
 }
 
 /* /mods (map-pages.js renderModsPage): one card per mod */

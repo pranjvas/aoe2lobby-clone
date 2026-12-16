@@ -23,6 +23,7 @@ const defaultState = {
     mapsRecent: [], // the maps this visitor last chose there, latest first (listed above the A-Z list)
     mapsSort: 'count',
     mapsSearch: '',
+    filtersOpen: false, // the lobby filters unfolded on a phone (wider screens always show them)
     eloType: '0' // Unranked, the same default rating aoe2lobby.com shows
 };
 // Saved filters; blocked storage or a corrupt value must never stop the page from loading
@@ -81,6 +82,17 @@ function activeLobbyFilters() {
         active.push(`${label}: ${el && el.selectedOptions[0] ? el.selectedOptions[0].textContent : state[key]}`);
     }
     return active;
+}
+
+// On phones the lobby filters fold behind a button (styles.css, up to 768px wide), which says how many are set
+function updateFiltersToggle() {
+    const btn = document.getElementById('filtersToggle');
+    if (!btn) return;
+    const set = LOBBY_FILTERS.filter(([key]) => state[key] !== defaultState[key]).length;
+    btn.textContent = set ? `Filters (${set} set)` : 'Filters';
+    btn.classList.toggle('filter-active', set > 0);
+    btn.setAttribute('aria-expanded', String(state.filtersOpen));
+    lobbyFilters.classList.toggle('filters-open', state.filtersOpen);
 }
 
 function clearLobbyFilters() {
@@ -727,6 +739,11 @@ function setupEventListeners() {
         applyFiltersAndRender();
     });
     document.getElementById('clearFiltersBtn').addEventListener('click', clearLobbyFilters);
+    document.getElementById('filtersToggle').addEventListener('click', () => {
+        state.filtersOpen = !state.filtersOpen;
+        saveState();
+        updateFiltersToggle();
+    });
     if (eloTypeFilter) {
         eloTypeFilter.addEventListener('change', (e) => {
             state.eloType = e.target.value;
@@ -886,6 +903,7 @@ function applyFiltersAndRender() {
         if (el) el.classList.toggle('filter-active', String(state[key]) !== String(defaultState[key]));
     }
     if (searchInput) searchInput.classList.toggle('filter-active', !!state.search);
+    updateFiltersToggle();
     const clearBtn = document.getElementById('clearFiltersBtn');
     if (clearBtn) clearBtn.hidden = state.currentView !== 'lobbies' || activeLobbyFilters().length === 0;
     if (state.currentView === 'lobbies') {
@@ -1407,6 +1425,7 @@ function showView(view) {
         const filters = v.filters();
         if (filters) filters.style.display = on ? 'flex' : 'none';
     }
+    document.getElementById('lobbiesIntro').hidden = view !== 'lobbies';
     viewTitleText.textContent = VIEWS[view].title;
     countLabel.textContent = VIEWS[view].count;
     updateFeedNotice();
@@ -2111,7 +2130,7 @@ function initMatchPage() {
     if (siteHeading) siteHeading.setAttribute('role', 'none');
     for (const el of [lobbyFilters, playerFilters, document.getElementById('spectateFilters'), lobbyGrid, playerGrid, spectateGrid,
         document.querySelector('.lobbies-title'), document.querySelector('.layout-toggles'), document.querySelector('.lobbies-stats'),
-        document.getElementById('about')]) {
+        document.getElementById('lobbiesIntro'), document.getElementById('about')]) {
         if (el) el.style.display = 'none';
     }
     // The view buttons go back to the home page, which then opens the chosen view
