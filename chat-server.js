@@ -25,7 +25,7 @@ const crypto = require('crypto');
 const GLOBAL = 'global';
 const GLOBAL_NAME = 'All players';
 const ROOM_KEEP = 1500;
-const PAGE_MESSAGES = 100;
+const PAGE_MESSAGES = 50;
 const TEXT_MAX = 300;
 const NAME_MIN = 2, NAME_MAX = 20;
 const BODY_MAX = 4096;

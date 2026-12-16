@@ -33,6 +33,9 @@
         you: null, // this visitor's tag, as the server gives it
         messages: [],
         more: false,   // the server has messages of this room older than the ones here
+        paged: false,  // earlier pages were loaded, so the top says when there are no more
+        failed: false, // loading an earlier page failed: the top offers another try
+        fresh: false,  // a message came while further up
         loaded: false, // the room's messages have arrived
         unread: 0,
         online: null,
@@ -250,9 +253,18 @@
     }
 
     const nearEnd = () => list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+    let atEnd = true; // as of the last scroll: the list keeps to the newest message when its size changes
     function scrollToEnd() {
         list.scrollTop = list.scrollHeight;
-        jumpBtn.hidden = true;
+        atEnd = true;
+        st.fresh = false;
+        showJump();
+    }
+    function showJump() {
+        if (nearEnd()) st.fresh = false;
+        const far = list.scrollHeight - list.scrollTop - list.clientHeight > list.clientHeight;
+        jumpBtn.hidden = !st.fresh && !far;
+        jumpBtn.innerHTML = st.fresh ? 'New messages &darr;' : 'Latest &darr;';
     }
 
     function renderAll() {
@@ -271,27 +283,34 @@
         list.append(frag);
         showOlderRow();
         scrollToEnd();
+        fillUp();
     }
 
-    // A page gets a room's newest messages; the ones before them, up to what the server keeps, as it scrolls up (or with
-    // the button above them)
+    // The room as one long list, newest at the bottom: a page starts with the newest messages, and each earlier page, up
+    // to what the server keeps, loads while the reader is still OLDER_AHEAD px from the top, so scrolling up doesn't
+    // stop. A short list that leaves room above loads until it's full. The top line says it's loading, that there is
+    // nothing earlier, or offers another try after a failure.
+    const OLDER_AHEAD = 500;
     let olderBusy = false;
+    function fillUp() {
+        if (st.more && !st.failed && !olderBusy && list.clientHeight > 0 && list.scrollTop < OLDER_AHEAD) loadOlder();
+    }
     function showOlderRow() {
+        const text = !st.loaded ? '' : st.more ? (st.failed ? null : 'Loading earlier messages…') : (st.paged && st.messages.length ? 'No earlier messages' : '');
         let row = list.querySelector('.chat-older');
-        if (!st.more || !st.loaded) { if (row) row.remove(); return; }
+        if (text === '') { if (row) row.remove(); return; }
         if (!row) {
             row = document.createElement('li');
             row.className = 'chat-older';
-            row.append(smallButton('chat-older-btn', '', 'Show earlier messages'));
             list.prepend(row);
         }
-        const b = row.firstElementChild;
-        b.textContent = olderBusy ? 'Loading…' : 'Earlier messages';
-        b.disabled = olderBusy;
+        if (text === null) row.replaceChildren("Couldn't load earlier messages. ", smallButton('chat-older-btn', 'Try again', ''));
+        else row.textContent = text;
     }
     async function loadOlder() {
         if (olderBusy || !st.more || !st.loaded) return;
         olderBusy = true;
+        st.failed = false;
         showOlderRow();
         const room = st.room, first = st.messages[0], before = first ? first.id : Number.MAX_SAFE_INTEGER;
         let d = null;
@@ -301,12 +320,13 @@
         } catch (e) { }
         olderBusy = false;
         // Meanwhile another room was opened, or the stream reconnected with the newest messages: these don't belong
-        if (room !== st.room || (st.messages[0] ? st.messages[0] !== first : !!first)) { showOlderRow(); return; }
+        if (room !== st.room || (st.messages[0] ? st.messages[0] !== first : !!first)) { showOlderRow(); fillUp(); return; }
         if (d && Array.isArray(d.messages)) {
             const have = new Set(st.messages.map(m => m.id));
             const add = d.messages.filter(m => validMessage(m) && m.id < before && !have.has(m.id));
             st.more = d.more === true && d.messages.length > 0 && st.messages.length + add.length < MESSAGES_MAX;
             st.messages = add.concat(st.messages);
+            st.paged = true;
             // What's on screen stays where it is: the list grows above it
             const height = list.scrollHeight, top = list.scrollTop;
             const row = list.querySelector('.chat-older'), frag = document.createDocumentFragment();
@@ -314,12 +334,19 @@
             if (row) row.after(frag); else list.prepend(frag);
             showOlderRow();
             list.scrollTop = top + list.scrollHeight - height;
+            showJump();
+            fillUp();
         } else {
-            showOlderRow(); // the button stays, for another try
+            st.failed = true;
+            showOlderRow();
         }
     }
     list.addEventListener('click', e => { if (e.target.closest('.chat-older-btn')) loadOlder(); });
-    list.addEventListener('scroll', () => { if (st.more && list.scrollTop < 80) loadOlder(); }, { passive: true });
+    list.addEventListener('scroll', () => { atEnd = nearEnd(); showJump(); fillUp(); }, { passive: true });
+    // The keyboard on a phone, the rooms box or the window: the newest message stays in view at the bottom
+    if (typeof ResizeObserver === 'function') {
+        new ResizeObserver(() => { if (atEnd) scrollToEnd(); else showJump(); fillUp(); }).observe(list);
+    }
 
     function addMessage(m) {
         if (st.messages.some(x => x.id === m.id)) return;
@@ -339,7 +366,7 @@
         }
         const mine = st.you && m.tag === st.you && m.name === st.name;
         if (end || mine) scrollToEnd();
-        else jumpBtn.hidden = false;
+        else { st.fresh = true; showJump(); }
         if (!st.open && !mine) { st.unread++; showBadge(); }
     }
 
@@ -348,6 +375,7 @@
         st.messages = st.messages.filter(m => !gone.has(m.id));
         for (const li of [...list.children]) if (gone.has(Number(li.dataset.id))) li.remove();
         if (!st.messages.length) renderAll();
+        else { showOlderRow(); showJump(); fillUp(); }
     }
 
     // ------------------------------------------------------------------------------------------------------ the stream
@@ -384,10 +412,14 @@
                     for (const m of hist) frag.append(messageEl(m));
                     list.append(frag);
                     list.scrollTop = top;
-                    if (hist.at(-1).id > last) jumpBtn.hidden = false;
+                    if (hist.at(-1).id > last) st.fresh = true;
+                    showJump();
+                    st.failed = false;
+                    fillUp();
                 } else {
                     st.messages = hist;
                     st.more = d.more === true;
+                    st.paged = st.failed = st.fresh = false;
                     renderAll();
                 }
                 if (statusEl.dataset.offline) { setStatus(''); delete statusEl.dataset.offline; }
@@ -419,7 +451,7 @@
         st.room = room;
         st.roomName = room === GLOBAL ? GLOBAL_NAME : name;
         st.messages = [];
-        st.more = false;
+        st.more = st.paged = st.failed = st.fresh = false;
         st.loaded = false;
         st.online = null;
         st.unread = 0;
@@ -790,7 +822,6 @@
     });
     suggestBtn.addEventListener('click', () => st.suggest && switchRoom(st.suggest.room, st.suggest.name, true));
     jumpBtn.addEventListener('click', scrollToEnd);
-    list.addEventListener('scroll', () => { if (nearEnd()) jumpBtn.hidden = true; });
     panel.addEventListener('keydown', e => {
         if (e.key !== 'Escape') return;
         if (!roomsBox.hidden) { closeRooms(); roomBtn.focus(); } else if (!modBox.hidden) { closeMod(); (modKey ? modBtn : input).focus(); } else if (document.body.classList.contains('chat-overlay')) setOpen(false, true);

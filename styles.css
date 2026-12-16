@@ -2844,7 +2844,14 @@ body.chat-overlay .chat-panel {
     flex-direction: column;
     gap: 0.3rem;
 }
-.chat-older { display: flex; justify-content: center; margin: 0 0 0.3rem; }
+/* Newest at the bottom: a short list sits just above the message box, the empty space above it */
+.chat-messages > :first-child:not(.chat-empty) { margin-top: auto; }
+.chat-older {
+    padding: 0.35rem 0.5rem;
+    color: var(--text-secondary);
+    font-size: 0.78rem;
+    text-align: center;
+}
 .chat-older-btn {
     padding: 0.2rem 0.8rem;
     border: 1px solid var(--border-color);
