@@ -12,7 +12,7 @@
     const GLOBAL = 'global';
     const GLOBAL_NAME = 'All players';
     const DOCK_MIN = 1280; // px: wide enough for the panel beside the page
-    const MESSAGES_MAX = 200;
+    const MESSAGES_MAX = 1500; // as many as the server keeps per room (chat-server.js ROOM_KEEP)
     const NAME_MIN = 2, NAME_MAX = 20;
     const pageRoom = (script && script.dataset.room) || null;
     const pageRoomName = (script && script.dataset.roomName) || null;
@@ -32,6 +32,7 @@
         roomName: pageRoom ? str(pageRoomName) : str(saved.roomName),
         you: null, // this visitor's tag, as the server gives it
         messages: [],
+        more: false,   // the server has messages of this room older than the ones here
         loaded: false, // the room's messages have arrived
         unread: 0,
         online: null,
@@ -108,7 +109,7 @@
             </div>
             <p class="chat-status" role="status"></p>
         </form>
-        <p class="chat-rules">Messages are public and kept for up to 7 days. Be kind, and no spam.</p>`;
+        <p class="chat-rules">Messages are public, and each room keeps its last 1,500. Be kind, and no spam.</p>`;
 
     const $ = sel => panel.querySelector(sel);
     const roomBtn = $('.chat-room-btn'), roomNameEl = $('.chat-room-name'), onlineEl = $('.chat-online');
@@ -194,7 +195,10 @@
         const d = new Date(at), now = new Date();
         const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
         if (d.toDateString() === now.toDateString()) return hm;
-        return d.toLocaleDateString(undefined, { weekday: 'short' }) + ' ' + hm;
+        // A weekday names one day only within the last week
+        if (now - d < 6 * 24 * 3600 * 1000) return d.toLocaleDateString(undefined, { weekday: 'short' }) + ' ' + hm;
+        const year = d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' };
+        return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...year }) + ' ' + hm;
     }
 
     // A steady colour per name and tag, light enough to read on the dark panel
@@ -257,7 +261,7 @@
             list.append(Object.assign(document.createElement('li'), { className: 'chat-empty', textContent: 'Connecting…' }));
             return;
         }
-        if (!st.messages.length) {
+        if (!st.messages.length && !st.more) {
             const name = st.room === GLOBAL ? 'this room' : `the ${st.roomName || st.room} room`;
             list.append(Object.assign(document.createElement('li'), { className: 'chat-empty', textContent: `No messages in ${name} yet. Say hello!` }));
             return;
@@ -265,18 +269,73 @@
         const frag = document.createDocumentFragment();
         for (const m of st.messages) frag.append(messageEl(m));
         list.append(frag);
+        showOlderRow();
         scrollToEnd();
     }
+
+    // A page gets a room's newest messages; the ones before them, up to what the server keeps, as it scrolls up (or with
+    // the button above them)
+    let olderBusy = false;
+    function showOlderRow() {
+        let row = list.querySelector('.chat-older');
+        if (!st.more || !st.loaded) { if (row) row.remove(); return; }
+        if (!row) {
+            row = document.createElement('li');
+            row.className = 'chat-older';
+            row.append(smallButton('chat-older-btn', '', 'Show earlier messages'));
+            list.prepend(row);
+        }
+        const b = row.firstElementChild;
+        b.textContent = olderBusy ? 'Loading…' : 'Earlier messages';
+        b.disabled = olderBusy;
+    }
+    async function loadOlder() {
+        if (olderBusy || !st.more || !st.loaded) return;
+        olderBusy = true;
+        showOlderRow();
+        const room = st.room, first = st.messages[0], before = first ? first.id : Number.MAX_SAFE_INTEGER;
+        let d = null;
+        try {
+            const r = await fetch(`/api/chat/older?room=${encodeURIComponent(room)}&before=${before}`, { cache: 'no-store' });
+            if (r.ok) d = await r.json();
+        } catch (e) { }
+        olderBusy = false;
+        // Meanwhile another room was opened, or the stream reconnected with the newest messages: these don't belong
+        if (room !== st.room || (st.messages[0] ? st.messages[0] !== first : !!first)) { showOlderRow(); return; }
+        if (d && Array.isArray(d.messages)) {
+            const have = new Set(st.messages.map(m => m.id));
+            const add = d.messages.filter(m => validMessage(m) && m.id < before && !have.has(m.id));
+            st.more = d.more === true && d.messages.length > 0 && st.messages.length + add.length < MESSAGES_MAX;
+            st.messages = add.concat(st.messages);
+            // What's on screen stays where it is: the list grows above it
+            const height = list.scrollHeight, top = list.scrollTop;
+            const row = list.querySelector('.chat-older'), frag = document.createDocumentFragment();
+            for (const m of add) frag.append(messageEl(m));
+            if (row) row.after(frag); else list.prepend(frag);
+            showOlderRow();
+            list.scrollTop = top + list.scrollHeight - height;
+        } else {
+            showOlderRow(); // the button stays, for another try
+        }
+    }
+    list.addEventListener('click', e => { if (e.target.closest('.chat-older-btn')) loadOlder(); });
+    list.addEventListener('scroll', () => { if (st.more && list.scrollTop < 80) loadOlder(); }, { passive: true });
 
     function addMessage(m) {
         if (st.messages.some(x => x.id === m.id)) return;
         const end = nearEnd();
-        if (!st.messages.length) list.textContent = ''; // the "No messages yet" line
+        if (!st.messages.length) list.querySelector('.chat-empty')?.remove(); // the "No messages yet" line
         st.messages.push(m);
         list.append(messageEl(m));
         while (st.messages.length > MESSAGES_MAX) {
-            st.messages.shift();
-            list.firstElementChild?.remove();
+            const old = st.messages.shift();
+            const el = list.querySelector(`li[data-id="${old.id}"]`);
+            if (el) {
+                // Reading further up: the text stays where it is
+                const height = list.scrollHeight;
+                el.remove();
+                if (!end) list.scrollTop -= height - list.scrollHeight;
+            }
         }
         const mine = st.you && m.tag === st.you && m.name === st.name;
         if (end || mine) scrollToEnd();
@@ -307,19 +366,36 @@
             if (d.t === 'hist' && d.room === room) {
                 st.you = typeof d.you === 'string' ? d.you : null;
                 if (typeof d.name === 'string') st.roomName = d.name;
-                st.messages = (Array.isArray(d.messages) ? d.messages : []).filter(validMessage).slice(-MESSAGES_MAX);
+                const hist = (Array.isArray(d.messages) ? d.messages : []).filter(validMessage).slice(-MESSAGES_MAX);
+                // The stream came back while someone reads further up (a deploy restarts the server): when the newest
+                // messages carry on from the ones here, the earlier ones and the place stay
+                const at = st.loaded && !nearEnd() && hist.length && st.messages.length && st.messages.at(-1).id >= hist[0].id
+                    ? st.messages.findIndex(m => m.id >= hist[0].id) : -1;
                 st.loaded = true;
                 st.online = Number.isSafeInteger(d.online) ? d.online : null;
                 st.total = Number.isSafeInteger(d.total) ? d.total : null;
                 showRoom();
                 showOnline();
-                renderAll();
+                if (at > 0) {
+                    const top = list.scrollTop, last = st.messages.at(-1).id;
+                    for (const li of [...list.children]) if (Number(li.dataset.id) >= hist[0].id) li.remove();
+                    st.messages = st.messages.slice(0, at).concat(hist);
+                    const frag = document.createDocumentFragment();
+                    for (const m of hist) frag.append(messageEl(m));
+                    list.append(frag);
+                    list.scrollTop = top;
+                    if (hist.at(-1).id > last) jumpBtn.hidden = false;
+                } else {
+                    st.messages = hist;
+                    st.more = d.more === true;
+                    renderAll();
+                }
                 if (statusEl.dataset.offline) { setStatus(''); delete statusEl.dataset.offline; }
             } else if (d.t === 'msg' && validMessage(d.m)) {
                 addMessage(d.m);
             } else if (d.t === 'del' && Array.isArray(d.ids)) {
                 // all: the room was cleared; tag: someone's messages went (a page can show more than the server keeps)
-                if (d.all) removeMessages(st.messages.map(m => m.id));
+                if (d.all) { st.more = false; removeMessages(st.messages.map(m => m.id)); }
                 else removeMessages(d.ids.concat(typeof d.tag === 'string' ? st.messages.filter(m => m.tag === d.tag).map(m => m.id) : []));
             } else if (d.t === 'online') {
                 if (Number.isSafeInteger(d.online)) st.online = d.online;
@@ -343,6 +419,7 @@
         st.room = room;
         st.roomName = room === GLOBAL ? GLOBAL_NAME : name;
         st.messages = [];
+        st.more = false;
         st.loaded = false;
         st.online = null;
         st.unread = 0;
@@ -609,8 +686,8 @@
     $('.chat-mod-out').addEventListener('click', () => { signOut(); input.focus(); });
     clearBtn.addEventListener('click', async () => {
         const n = st.messages.length;
-        if (!n && !clearBtn.dataset.armed) { setStatus('This room has no messages to clear.'); return; }
-        if (!confirmed(clearBtn, `Sure? Clear ${plural(n, 'message', 'messages')}`)) return;
+        if (!n && !st.more && !clearBtn.dataset.armed) { setStatus('This room has no messages to clear.'); return; }
+        if (!confirmed(clearBtn, st.more ? 'Sure? Clear every message' : `Sure? Clear ${plural(n, 'message', 'messages')}`)) return;
         clearBtn.disabled = true;
         try {
             const r = await modCall({ op: 'clear', room: st.room });

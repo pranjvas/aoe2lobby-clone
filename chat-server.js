@@ -6,9 +6,10 @@
 // chats show visitors each other's addresses.
 // No accounts: a visitor picks a name, and every message carries a tag, 4 hex digits of a keyed hash of their address, so
 // two people with one name can be told apart and a moderator can mute one. 16 bits can't single out an address, and
-// nothing longer is kept; addresses are only used in memory, for the limits. The last ROOM_KEEP messages of each room, for
-// up to KEEP_MS, are kept in chat_history.json over restarts (deploy/push.sh keeps the file), with the key (so tags stay
-// the same) and the mutes (by tag).
+// nothing longer is kept; addresses are only used in memory, for the limits. Each room keeps its last ROOM_KEEP messages,
+// however old, in chat_history.json over restarts (deploy/push.sh keeps the file), with the key (so tags stay the same)
+// and the mutes (by tag). A page gets the newest PAGE_MESSAGES when it opens a room (the whole room could be 500 KB, and a
+// slow page cut off while it arrives would start over) and older ones by PAGE_MESSAGES: GET /api/chat/older?room=&before=.
 // Moderation, two ways in, the same actions: { op: "check" | "recent" | "mutes" | "delete" | "mute" | "unmute" | "clear",
 // id, tag, minutes, name, room, purge }.
 // - In the page: POST /api/chat/mod with the moderators' key in the body ("key"; a body is never logged, and Caddy logs
@@ -23,8 +24,8 @@ const crypto = require('crypto');
 
 const GLOBAL = 'global';
 const GLOBAL_NAME = 'All players';
-const ROOM_KEEP = 100;
-const KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+const ROOM_KEEP = 1500;
+const PAGE_MESSAGES = 100;
 const TEXT_MAX = 300;
 const NAME_MIN = 2, NAME_MAX = 20;
 const BODY_MAX = 4096;
@@ -162,7 +163,7 @@ function create({ file, modKeyFile, clientIp, readBody, maps, liveMaps }) {
         const now = Date.now();
         for (const [id, list] of Object.entries(data.rooms && typeof data.rooms === 'object' ? data.rooms : {})) {
             if (!Array.isArray(list) || typeof id !== 'string' || id.length > 120) continue;
-            const messages = list.filter(m => m && Number.isSafeInteger(m.id) && Number.isFinite(m.at) && now - m.at < KEEP_MS &&
+            const messages = list.filter(m => m && Number.isSafeInteger(m.id) && Number.isFinite(m.at) &&
                 typeof m.name === 'string' && typeof m.text === 'string' && isTag(m.tag))
                 .map(publicMessage)
                 .slice(-ROOM_KEEP);
@@ -182,11 +183,7 @@ function create({ file, modKeyFile, clientIp, readBody, maps, liveMaps }) {
         dirty = false;
         const now = Date.now();
         const out = {};
-        for (const [id, r] of rooms) {
-            const keep = r.messages.filter(m => now - m.at < KEEP_MS);
-            if (keep.length !== r.messages.length) r.messages = keep;
-            if (keep.length) out[id] = keep;
-        }
+        for (const [id, r] of rooms) if (r.messages.length) out[id] = r.messages;
         for (const [tag, m] of mutes) if (m.until <= now) mutes.delete(tag);
         const body = JSON.stringify({
             version: 1, savedAt: now, lastId, secret: secret.toString('hex'), rooms: out,
@@ -312,11 +309,23 @@ function create({ file, modKeyFile, clientIp, readBody, maps, liveMaps }) {
         });
         res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
         res.write('retry: 3000\n\n');
-        const now = Date.now();
         write(res, `data: ${JSON.stringify({
             t: 'hist', room: id, name: roomName(id), you: tagOf(ip), online: r.ips.size, total: totalOnline(),
-            messages: r.messages.filter(m => now - m.at < KEEP_MS).map(publicMessage)
+            messages: r.messages.slice(-PAGE_MESSAGES).map(publicMessage), more: r.messages.length > PAGE_MESSAGES
         })}\n\n`);
+    }
+
+    // The messages before one (an id), newest PAGE_MESSAGES of them, oldest first; more: there are older ones still
+    function older(res, query) {
+        const id = roomId(query.get('room') || GLOBAL);
+        if (!id) return json(res, 404, { error: 'No such room' });
+        const before = Number(query.get('before'));
+        if (!Number.isSafeInteger(before) || before <= 0) return json(res, 400, { error: 'Bad request' });
+        const list = rooms.get(id)?.messages || [];
+        let end = list.length;
+        while (end > 0 && list[end - 1].id >= before) end--;
+        const start = Math.max(0, end - PAGE_MESSAGES);
+        json(res, 200, { messages: list.slice(start, end).map(publicMessage), more: start > 0 });
     }
 
     // The rooms to offer: global, rooms with people in them or recent messages, then maps with open lobbies now. With
@@ -347,8 +356,7 @@ function create({ file, modKeyFile, clientIp, readBody, maps, liveMaps }) {
             list = list.sort(byScore).slice(0, ROOMS_SEARCH_MAX);
         } else {
             const ids = new Set([GLOBAL]);
-            const now = Date.now();
-            for (const [id, r] of rooms) if (r.ips.size || r.messages.some(m => now - m.at < KEEP_MS)) ids.add(id);
+            for (const [id, r] of rooms) if (r.ips.size || r.messages.length) ids.add(id);
             const slugOf = new Map();
             for (const [slug, m] of bySlug) slugOf.set(m.name, slug);
             for (const name of lobbies.keys()) if (slugOf.has(name)) ids.add(slugOf.get(name));
@@ -485,6 +493,7 @@ function create({ file, modKeyFile, clientIp, readBody, maps, liveMaps }) {
         if (pathname === '/api/chat' && req.method === 'POST') { await receive(req, res); return true; }
         if (req.method !== 'GET' && req.method !== 'HEAD') return false;
         if (pathname === '/api/chat/stream') { stream(req, res, query); return true; }
+        if (pathname === '/api/chat/older') { older(res, query); return true; }
         if (pathname === '/api/chat/rooms') { listRooms(res, query); return true; }
         return false;
     }

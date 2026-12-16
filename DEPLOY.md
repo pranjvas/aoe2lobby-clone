@@ -49,7 +49,7 @@ stream reconnects after the restart and reloads itself, so bump `?v=` whenever `
 
 The live chat (`chat-server.js`, with the panel in `chat.js`) has an "All players" room and one room per map, named by the
 map pages' slugs; the home page and the map pages load it. Messages arrive over a stream (`/api/chat/stream?room=`) and are
-sent with `POST /api/chat`. The last 100 messages of each room, for up to 7 days, are kept in `chat_history.json` (kept by
+sent with `POST /api/chat`. Each room's last 1,500 messages, however old (`ROOM_KEEP`), are kept in `chat_history.json` (kept by
 deploys) with the key that makes each sender's 4-character tag, and any mutes.
 
 To moderate in the page: type `/mod` in the chat (it is never sent) and give the moderators' key, which the server makes
