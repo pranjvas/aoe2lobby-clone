@@ -1,4 +1,4 @@
-// Crawlable pages for the Maps view's data: /maps/ (every map) and /maps/<slug> (one map's regular players and the lobbies
+// Crawlable pages for the Maps view's data: /maps/ (the busy maps) and /maps/<slug> (one map's regular players and the lobbies
 // open on it now). Plain server-rendered HTML, so search engines read them without running the site's script, and a
 // sitemap listing them. Pure functions: server.js passes the data in.
 const crypto = require('crypto');
@@ -6,10 +6,10 @@ const { AUTO_LADDERS } = require('./map-history');
 
 const SITE_URL = 'https://aoe2lobby.online';
 const SITE_NAME = 'AoE2Lobby.online';
-// Maps with fewer players or lobbies get a page (the Maps tab links to it) but stay out of search results and the sitemap
+// Maps with fewer players or lobbies get a page (the Maps tab links to it) but stay out of search results, the sitemap
+// and the /maps/ list
 const INDEX_MIN_PLAYERS = 50;
 const INDEX_MIN_LOBBIES = 20;
-const MAPS_PAGE_MIN_PLAYERS = 5; // the /maps/ list leaves out maps with fewer players (one-off names, test maps)
 const TOP_PLAYERS = 100; // players listed on a map's page
 const OPEN_LOBBIES = 25; // open lobbies listed on a map's page
 const RELATED_MAPS = 20; // other busy maps linked from a map's page
@@ -159,12 +159,16 @@ function breadcrumbs(items) {
     return { html: `            <nav class="seo-breadcrumbs" aria-label="Breadcrumb">${html}</nav>`, jsonLd };
 }
 
-// /maps/: every map with at least MAPS_PAGE_MIN_PLAYERS players, busiest first
+// /maps/: the maps whose pages are in search results (isIndexable), busiest first, each numbered by its place among all
+// maps (as its own page says). The less played maps' pages are noindex: links to them would only spread this page's
+// weight thin (it had 1,370 rows and 589 KB in Dec 2026), so the page points to the Maps tab for them instead.
 function renderMapsIndex({ list, slugOf, since, stylesHref }) {
-    const shown = list.filter(m => m.players >= MAPS_PAGE_MIN_PLAYERS && slugOf.has(m.name));
+    const shown = [];
+    list.forEach((m, i) => { if (isIndexable(m) && slugOf.has(m.name)) shown.push({ m, rank: i + 1 }); });
+    const others = list.length - shown.length;
     const crumbs = breadcrumbs([{ name: 'Lobbies', path: '/' }, { name: 'Maps', path: '/maps/' }]);
-    const rows = shown.map((m, i) => `                    <tr>
-                        <td class="seo-num">${i + 1}</td>
+    const rows = shown.map(({ m, rank }) => `                    <tr>
+                        <td class="seo-num" data-v="${rank}">${number(rank)}</td>
                         <td class="seo-map"><a href="${esc(mapPath(slugOf.get(m.name)))}">${esc(m.name)}</a></td>
                         <td class="seo-num" data-v="${m.lobbies || 0}">${number(m.lobbies)}</td>
                         <td class="seo-num" data-v="${m.players || 0}">${number(m.players)}</td>
@@ -174,21 +178,22 @@ function renderMapsIndex({ list, slugOf, since, stylesHref }) {
     const body = `${crumbs.html}
             <section class="glass-panel seo-panel">
                 <h1>Age of Empires II maps in custom lobbies</h1>
-                <p class="seo-lead">Every map seen in Age of Empires II: Definitive Edition multiplayer lobbies${sinceText}, busiest first: ${number(shown.length)} maps. Open one to see the players who join its lobbies most often, with their ratings and win rates, and its lobbies open right now.</p>
-                <p>The <a href="/">AoE2 lobby browser</a> shows every open lobby live, and its <strong>Maps</strong> tab lists all of a map's players, with sorting and search.</p>
+                <p class="seo-lead">The ${number(shown.length)} maps with at least ${INDEX_MIN_PLAYERS} players and ${INDEX_MIN_LOBBIES} lobbies in Age of Empires II: Definitive Edition multiplayer lobbies${sinceText}, busiest first. Open one to see the players who join its lobbies most often, with their ratings and win rates, and its lobbies open right now.</p>
+                <p>The <a href="/">AoE2 lobby browser</a> shows every open lobby live, and its <a href="/?view=maps"><strong>Maps</strong> tab</a> lists all of a map's players, with sorting and search, for less played maps too.</p>
             </section>
             <section class="glass-panel seo-panel">
                 <h2>Maps by lobbies seen</h2>
                 <div class="seo-table-wrap">
                 <table class="seo-table seo-maps" data-sortable>
-                    <thead><tr><th class="seo-num" data-sort="num" data-sort-asc>#</th><th data-sort="text">Map</th><th class="seo-num" data-sort="num" aria-sort="descending">Lobbies</th><th class="seo-num" data-sort="num">Players</th><th data-sort="num">Last lobby</th></tr></thead>
+                    <thead><tr><th class="seo-num" data-sort="num" data-sort-asc title="Place among all maps by lobbies seen">#</th><th data-sort="text">Map</th><th class="seo-num" data-sort="num" aria-sort="descending">Lobbies</th><th class="seo-num" data-sort="num">Players</th><th data-sort="num">Last lobby</th></tr></thead>
                     <tbody>
 ${rows}
                     </tbody>
                 </table>
                 </div>
+                ${others > 0 ? `<p class="seo-note">The numbers are each map's place among all ${number(list.length)} maps seen. The other ${number(others)}, with fewer players or lobbies, are left out here; the busiest of them are in the <a href="/?view=maps">Maps tab</a>, with all of their players.</p>` : ''}
             </section>`;
-    const description = `The ${number(shown.length)} Age of Empires II: DE maps seen in multiplayer lobbies${sinceText}, busiest first, with how many lobbies and players each has had and who plays each map most.`;
+    const description = `${number(shown.length)} Age of Empires II: DE maps played in multiplayer lobbies${sinceText}, busiest first, with how many lobbies and players each has had and who plays each map most.`;
     return page({
         title: `AoE2 maps in custom lobbies – who plays each map | ${SITE_NAME}`,
         description: clip(description, 200),
@@ -672,7 +677,7 @@ ${playersSection}
             <section class="glass-panel seo-panel">
                 <h2>Other busy maps</h2>
                 <p class="seo-links">${relatedLinks}</p>
-                <p><a href="/maps/">Every map</a></p>
+                <p><a href="/maps/">All busy maps</a></p>
             </section>`;
 
     const description = `${number(map.players)} players in ${number(map.lobbies)} ${name} lobbies${sinceText}: who plays ${name} most in Age of Empires II: DE, their ratings and win rates, and the ${name} lobbies open now.`;
@@ -767,7 +772,7 @@ function renderNotFound({ stylesHref }) {
     const body = `            <section class="glass-panel seo-panel">
                 <h1>Map not found</h1>
                 <p>No map has this address. It may have been renamed, or not been seen in a lobby yet.</p>
-                <p><a href="/maps/">Every map</a> · <a href="/">Live lobbies</a></p>
+                <p><a href="/maps/">All busy maps</a> · <a href="/">Live lobbies</a></p>
             </section>`;
     return page({ title: `Map not found | ${SITE_NAME}`, description: 'No map has this address.', path: '/maps/', indexable: false, jsonLd: { '@context': 'https://schema.org', '@type': 'WebPage' }, body, stylesHref });
 }

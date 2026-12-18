@@ -59,10 +59,10 @@ if (linkedTreaty === 'any' || linkedTreaty === 'none') {
     history.replaceState(null, '', '/' + location.hash);
 }
 
-// The spectate page's link (/?view=spectate) opens the Spectate view
+// The spectate page's link (/?view=spectate) opens the Spectate view, and the maps page's (/?view=maps) the Maps view
 const linkedView = location.pathname === '/' ? new URLSearchParams(location.search).get('view') : null;
-if (linkedView === 'spectate') {
-    state.currentView = 'spectate';
+if (linkedView === 'spectate' || linkedView === 'maps') {
+    state.currentView = linkedView;
     history.replaceState(null, '', '/' + location.hash);
 }
 
